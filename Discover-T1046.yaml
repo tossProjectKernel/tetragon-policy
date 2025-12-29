@@ -1,0 +1,80 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "discovery-t1046"
+spec:
+  # [탐지 대상 설정] 
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # ===========================================================
+  # [Part 1] Raw Socket 생성 탐지 (Network Syscall)
+  # ===========================================================
+  - call: "sys_socket"
+    syscall: true
+    args:
+    - index: 0
+      type: "int" # domain
+    - index: 1
+      type: "int" # type
+    - index: 2
+      type: "int" # protocol
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Equal"
+        values:
+        - "3"  # 3 = SOCK_RAW
+
+  # ===========================================================
+  # [Part 2] TCP 통신 정밀 탐지 (Kernel Hook)
+  # TCP는 커널 내부 함수(tcp_connect)를 사용하여 정확도 높음
+  # ===========================================================
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    # [조건 A] API Server
+    - matchArgs:      
+      - index: 0
+        operator: "DAddr"
+        values: ["10.96.0.1"]
+      - index: 0
+        operator: "DPort"
+        values: ["443"]
+    
+    # [조건 B] Kubelet API
+    - matchArgs:
+      - index: 0
+        operator: "DPort"
+        values: ["10250"]
+
+    # [조건 C] 내부망 스캔
+    - matchArgs:
+      - index: 0
+        operator: "DAddr"
+        values:
+        - "10.0.0.0/8"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
+
+  # ===========================================================
+  # [Part 3] UDP 통신 범용 탐지 (Syscall Hook)
+  # 포트 상관없이 모든 UDP Connect 시도를 포착 (DNS, NTP 등 포함)
+  # ===========================================================
+  - call: "sys_connect"
+    syscall: true
+    args:
+    - index: 1
+      type: "sockaddr"
+    selectors:
+    - matchArgs:
+      # 포트 조건(DPort)을 삭제하고 프로토콜만 명시
+      - index: 1
+        operator: "Protocol"
+        values: ["UDP"]
