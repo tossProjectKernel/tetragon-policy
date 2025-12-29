@@ -4,6 +4,7 @@ metadata:
   name: "discovery-t1046"
 spec:
   # [탐지 대상 설정] 
+  # 호스트 프로세스(Node)를 제외하고, K8s Pod 내부에서 발생하는 이벤트만 감시 대상으로 한정한다.
   podSelector:
     matchExpressions:
     - key: "k8s:io.kubernetes.pod.namespace"
@@ -11,7 +12,43 @@ spec:
 
   kprobes:
   # ===========================================================
-  # [Part 1] Raw Socket 생성 탐지 (Network Syscall)
+  # [Part 1] 네트워크 정찰 도구 실행 탐지 (Syscall: sys_execve)
+  # 프로세스 실행 시점을 포착하여 공격 도구 사용 여부를 식별한다.
+  # ===========================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:      
+      - index: 0
+        operator: "Postfix" 
+        values:
+        # [포트 스캔 도구 탐지]
+        # "nmap -p 80,443..." 처럼 전문 스캔 도구를 실행하는 행위를 탐지한다.
+        - "/nmap"
+        
+        # [연결 테스트 도구 탐지]
+        # "nc -v <Target_IP> <Port>"로 특정 포트의 배너(Banner) 정보를 확인하거나,
+        # "netcat"을 이용해 연결 가능성을 테스트하는 행위를 탐지한다.
+        - "/nc"
+        - "/netcat"
+        - "/socat"
+        
+        # [DNS 및 서비스 검색 도구 탐지]
+        # "nslookup order-svc..." 명령어로 내부 도메인과 IP를 매핑하려는 시도를 탐지한다.
+        - "/nslookup"
+        - "/dig"
+
+        # [스크립트 언어 실행 탐지]
+        # "python3 -c 'import socket...'" 코드를 실행하여 사용자 정의 스캐너를 돌리는 행위를 탐지한다.
+        - "/python3"
+        - "/python"
+
+  # ===========================================================
+  # [Part 2] Raw Socket 생성 탐지 (Syscall: sys_socket)
+  # 일반적인 TCP 연결 과정을 거치지 않고 소켓을 직접 생성하는 행위를 탐지한다.
   # ===========================================================
   - call: "sys_socket"
     syscall: true
@@ -28,10 +65,14 @@ spec:
         operator: "Equal"
         values:
         - "3"  # 3 = SOCK_RAW
+        # [스텔스 스캔 탐지]
+        # Nmap이 "-sS" 옵션(SYN Scan) 등을 사용할 때, 커널의 TCP 핸드셰이크를 거치지 않고
+        # 직접 패킷을 조작하기 위해 Raw Socket을 생성하는 것을 탐지한다.
 
   # ===========================================================
-  # [Part 2] TCP 통신 정밀 탐지 (Kernel Hook)
-  # TCP는 커널 내부 함수(tcp_connect)를 사용하여 정확도 높음
+  # [Part 3] TCP 통신 정밀 탐지 (Kernel Hook: tcp_connect)
+  # 커널 레벨에서 TCP 연결 시도(SYN 패킷 전송)를 정밀하게 탐지한다.
+  # 도구가 무엇이든(Python, nc, Bash) 결국 연결을 시도하면 여기서 잡힌다.
   # ===========================================================
   - call: "tcp_connect"
     syscall: false
@@ -39,7 +80,7 @@ spec:
     - index: 0
       type: "sock"
     selectors:
-    # [조건 A] API Server
+    # [조건 A] API Server 스캔 탐지
     - matchArgs:      
       - index: 0
         operator: "DAddr"
@@ -47,14 +88,16 @@ spec:
       - index: 0
         operator: "DPort"
         values: ["443"]
-    
-    # [조건 B] Kubelet API
+      # 공격자가 "nmap -p 443" 등으로 API 서버의 포트가 열려있는지 확인하는 것을 탐지한다.
+
+    # [조건 B] Kubelet API 스캔 탐지
     - matchArgs:
       - index: 0
         operator: "DPort"
         values: ["10250"]
+      # "nc -v <Node_IP> 10250" 등을 통해 워커 노드의 Kubelet 데몬이 취약한지 확인하는 것을 탐지한다.
 
-    # [조건 C] 내부망 스캔
+    # [조건 C] 내부망 대역 스캔 탐지
     - matchArgs:
       - index: 0
         operator: "DAddr"
@@ -62,10 +105,14 @@ spec:
         - "10.0.0.0/8"
         - "172.16.0.0/12"
         - "192.168.0.0/16"
+      # [Bash/Python 포트 스캔 탐지]
+      # Bash의 "echo >/dev/tcp/..." 루프나 Python의 "socket.connect_ex" 함수를 사용하여
+      # 내부망(Private IP) 전체를 훑으며 열린 포트를 찾는 행위를 탐지한다.
+      # "nc -v 10.244.1.19 3306" 처럼 특정 DB 포트에 접근하는 것도 포함된다.
 
   # ===========================================================
-  # [Part 3] UDP 통신 범용 탐지 (Syscall Hook)
-  # 포트 상관없이 모든 UDP Connect 시도를 포착 (DNS, NTP 등 포함)
+  # [Part 4] UDP 통신 및 DNS 정찰 탐지 (Syscall: sys_connect)
+  # TCP와 달리 비연결 지향형인 UDP 통신 시도를 탐지한다.
   # ===========================================================
   - call: "sys_connect"
     syscall: true
@@ -74,7 +121,10 @@ spec:
       type: "sockaddr"
     selectors:
     - matchArgs:
-      # 포트 조건(DPort)을 삭제하고 프로토콜만 명시
+      # [DNS 서비스 탐색 탐지]
+      # "nslookup order-svc..." 실행 시 DNS 서버(UDP 53)로 쿼리를 보내는 것을 탐지한다.
+      # 포트 번호를 지정하지 않고 프로토콜(UDP) 자체를 감시하여,
+      # DNS 뿐만 아니라 NTP, SNMP 등 UDP 기반 서비스 스캔을 포괄적으로 방어한다.
       - index: 1
         operator: "Protocol"
         values: ["UDP"]
