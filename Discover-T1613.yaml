@@ -59,7 +59,34 @@ spec:
         - "3"  # 3 = SOCK_RAW (Raw Socket)
 
   # ===========================================================
-  # [Part 2] 민감 파일 접근 탐지 (LSM)
+  # [Part 2] 클러스터 자격 증명 및 캐시 파일 접근 탐지
+  # sys_openat: 경로의 시작(Prefix)이나 끝(Postfix)으로 매칭
+  # ===========================================================
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string" # 파일 경로
+    selectors:
+    - matchArgs:
+      # [전략 1] 절대 경로가 확실한 경우
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/root/.kube/"
+        - "/home/"
+        - "/var/lib/kubelet/pki"
+        - "/etc/kubernetes/pki"
+
+      # [전략 2] 경로와 상관없이 파일명으로 잡는 경우
+      - index: 1
+        operator: "Postfix"
+        values:
+        - "/.kube/config"
+        - "serverresources.json"
+
+  # ===========================================================
+  # [Part 3] 민감 파일 접근 탐지 (LSM)
   # ===========================================================
   - call: "security_file_open"
     syscall: false
@@ -73,13 +100,15 @@ spec:
         values: 
         - "/run/secrets/kubernetes.io/serviceaccount/"
         - "/etc/kubernetes/" 
+        - "/var/lib/kubelet/pki"
         - "/etc/shadow"
         - "/etc/sudoers"
         - "/root/.ssh/"
         - "/root/.bash_history"
+        - "/root/.kube"
 
   # ===========================================================
-  # [Part 3] 네트워크 정찰 행위 통합 탐지 (Network)
+  # [Part 4] 네트워크 정찰 행위 통합 탐지 (Network)
   # ===========================================================
   - call: "tcp_connect"
     syscall: false
@@ -103,7 +132,7 @@ spec:
         values: ["10250"]
 
     # [조건 C] 내부망 포트 스캔 탐지 (Expanded Scope)
-      matchArgs:
+    - matchArgs:
       - index: 0
         operator: "DAddr"
         values:
