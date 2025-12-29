@@ -1,0 +1,86 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: privilege-escalation-t1098
+spec:
+  # [맥락 1] 파드 내부에서 발생하는 이벤트만 한정
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # [맥락 2] 비정상 주체(AUID != 1000)의 관리 및 공격 도구 실행 감시
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "/useradd"
+        - "/usermod"
+        - "/passwd"
+        - "/kubectl"
+        - "/curl"
+        - "/python"   # 파이썬을 이용한 우회 공격 및 스크립트 실행 탐지 추가
+        - "/python3"
+      matchPIDs:
+      - operator: "NotIn"
+        followForks: true
+        isNamespacePID: false
+        values: [1000]
+      matchActions:
+      - action: Post
+
+  # [맥락 3] 핵심 시스템 파일 및 자격 증명 접근 감시
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1 # 파일 경로
+      type: "string"
+    - index: 2 # 파일 오픈 플래그
+      type: "int"
+    selectors:
+    # (A) 로컬 계정 파일 수정 감시
+    - matchArgs:
+      - index: 1
+        operator: "Equal"
+        values: ["/etc/shadow", "/etc/passwd"]
+      - index: 2
+        operator: "Mask"
+        values: ["0x1", "0x2"]
+      matchPIDs:
+      - operator: "NotIn"
+        values: [1000]
+      matchActions:
+      - action: Post
+
+    # (B) K8s 서비스 계정 토큰 접근 감시
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values: ["/var/run/secrets/kubernetes.io/serviceaccount/token"]
+      matchPIDs:
+      - operator: "NotIn"
+        values: [1000]
+      matchActions:
+      - action: Post
+
+    # (C) 호스트 SSH 인증 키 주입 감시 (Container Escape 탐지)
+    # 마운트 경로에 상관없이 authorized_keys 파일에 쓰기를 시도하면 탐지합니다.
+    - matchArgs:
+      - index: 1
+        operator: "Postfix"
+        values: ["/.ssh/authorized_keys"]
+      - index: 2
+        operator: "Mask"
+        values: ["0x1", "0x2", "0100"] # 쓰기(1), 읽기쓰기(2), 생성(O_CREAT/0100)
+      matchPIDs:
+      - operator: "NotIn"
+        values: [1000]
+      matchActions:
+      - action: Post
