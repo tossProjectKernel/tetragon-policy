@@ -14,23 +14,21 @@ spec:
     - index: 0
       type: "string"
     selectors:
-    - matchArgs:
-      - index: 0
-        operator: "Equal"
+    - matchBinaries:
+      - operator: "In"
         values:
-        - "/bin/sh"
-    - matchArgs:
+        - "/usr/local/bin/node"
+        followChildren: true
+      matchArgs:
       - index: 0
-        operator: "Equal"
+        operator: "NotEqual"
         values:
-        - "/bin/bash"
-    - matchArgs:
+        - "/usr/local/bin/node"
       - index: 0
-        operator: "Equal"
+        operator: "NotPostfix"
         values:
-        - "/usr/bin/sh"
-    - matchArgs:
+        - "/npm"
       - index: 0
-        operator: "Equal"
+        operator: "NotPostfix"
         values:
-        - "/usr/bin/bash"
+        - "/next"
