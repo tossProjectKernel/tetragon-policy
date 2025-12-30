@@ -1,0 +1,126 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "lateral-movement-t1550"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+
+  # ============================================================
+  # [Part 2] Credential Dumping 및 정보 탈취 탐지 (LSM Hook: security_file_open)
+  # 파일 시스템 접근 권한을 확인할 때 발생하는 이벤트를 탐지한다.
+  # 공격자가 내부 이동(Lateral Movement)을 위해 자격 증명을 수집하는 단계를 포착하기 위함이다.
+  # ============================================================
+  - call: "security_file_open"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    selectors:
+    # 2-1. K8s ServiceAccount 토큰 및 주요 SSH 키 접근 (Prefix/Full Path)
+    # [공격 시나리오 매핑]
+    # 1. "TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
+    #    -> 파드의 권한을 탈취하기 위해 서비스 어카운트 토큰 파일을 읽는 행위
+    # 2. "ssh -i ./id_rsa victim-user@<Target_IP>"
+    #    -> 탈취하거나 생성한 개인키(id_rsa)를 읽어 다른 노드/서버로 접속을 시도하는 행위
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values: 
+        - "/run/secrets/kubernetes.io/serviceaccount/"
+        - "/id_rsa"
+        - "/root/.ssh/"
+        - "/home/root/.ssh/"
+        - "/etc/ssh/ssh_host_"
+    
+    # 2-2. 프로세스 환경변수 파일(/proc/*/environ) 접근 (Postfix)
+    # [공격 시나리오 매핑]
+    # 1. "cat /proc/1/environ | tr '\0' '\n'"
+    #    -> 'env' 명령어 탐지를 우회하기 위해 프로세스 메모리 파일시스템에 직접 접근하여 환경변수 탈취
+    #    -> PID가 동적으로 바뀌어도 파일 경로 끝이 "/environ"이면 탐지함
+    - matchArgs:
+      - index: 0
+        operator: "Postfix" 
+        values:
+        - "/environ"
+
+  # ============================================================
+  # [Part 3] Lateral Movement 탐지 (Kernel Hook: tcp_connect)
+  # 프로세스가 네트워크 소켓 연결을 시도(SYN)할 때 발생하는 이벤트를 탐지한다.
+  # 탈취한 자격 증명을 사용하여 실제 통신이 발생하는지(행위의 성공 여부)를 확인하기 위함이다.
+  # ============================================================
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    # 3-1. K8s API Server (Master Node) 비정상 접근 시도
+    # [공격 시나리오 매핑]
+    # 1. "curl -k -H "Authorization: Bearer $TOKEN" https://kubernetes.default.svc/..."
+    #    -> [Part 2]에서 탈취한 토큰을 사용하여 API 서버에 권한 밖의 리소스 정보를 질의하는 행위
+    #    -> 일반적인 앱 통신이 아닌, 공격 도구(curl, python)를 통한 API 접근을 식별해야 함
+    - matchArgs:      
+      - index: 0
+        operator: "DAddr"
+        values: ["10.96.0.1"] # 환경에 따라 API 서버 IP 대역 수정 필요
+      - index: 0
+        operator: "DPort"
+        values: ["443"]
+
+    # 3-2. SSH (Port 22) 연결 시도
+    # [공격 시나리오 매핑]
+    # 1. "ssh -i ./id_rsa victim-user@<Target_IP>"
+    #    -> [Part 2]에서 개인키를 읽은 후, 실제로 22번 포트로 연결을 맺는 시점
+    #    -> 컨테이너 내부에서 외부로 나가는 SSH 트래픽은 매우 의심스러운 정황임
+    - matchArgs:
+      - index: 0
+        operator: "DPort"
+        values: ["22"]
+
+    # 3-3. 위험 도구(curl, wget, nc)를 이용한 내부망 스캔/이동
+    # [공격 시나리오 매핑]
+    # 1. "curl -b "session_id=attacker_stolen_cookie_value" http://internal-admin-panel.local"
+    #    -> 세션 하이재킹(Cookie) 등을 통해 내부 관리 페이지나 다른 서비스로 수평 이동 시도
+    #    -> 내부망(CIDR)으로 향하는 트래픽 중, curl/wget 프로세스에서 발생하는 것만 선별 탐지
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/bin/curl"
+        - "/bin/curl"
+        - "/usr/bin/wget"
+        - "/bin/wget"
+        - "/usr/bin/nc"
+        - "/bin/nc"
+      matchArgs:
+      - index: 0
+        operator: "DAddr"
+        values:
+        - "10.0.0.0/8" # 내부망 CIDR 설정
+
+  # ============================================================
+  # [Part 4] 환경변수 조회 명령어 실행 탐지 (Syscall: sys_execve)
+  # 환경변수를 출력하는 명령어가 실행되는 시점을 탐지한다.
+  # ============================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    # [공격 시나리오 매핑]
+    # 1. "env | grep -E "TOKEN|SECRET|KEY|ACCESS""
+    #    -> 쉘 상에서 'env' 명령어를 직접 실행하여 평문으로 노출된 기밀 정보를 조회하는 행위
+    #    -> Part 2-2(/proc 접근)와 달리, 이는 바이너리 실행 자체를 로그로 남김
+    - matchArgs:      
+      - index: 0
+        operator: "Postfix" 
+        values: 
+        - "/usr/bin/env"
+        - "/bin/env"
+        - "/usr/bin/printenv"
+        - "/bin/printenv"
