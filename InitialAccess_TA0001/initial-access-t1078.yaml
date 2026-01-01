@@ -1,0 +1,62 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicyNamespaced
+metadata:
+  name: "initial-access-t1078"
+  namespace: "public-service"
+spec:
+  podSelector:
+    matchLabels:
+      app: "web"
+  kprobes:
+  # =========================================================================================
+  # 1. 자격 증명 탈취 및 로컬 계정 정보 조회 탐지 (T1078.003 대응)
+  # 공격자가 유효 계정 진입 후 권한 상승을 위해 토큰이나 패스워드 파일을 읽는 행위 감시
+  # =========================================================================================
+  - call: "security_file_open"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["/var/run/secrets/kubernetes.io/serviceaccount/token"]
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values: ["/etc/shadow"]
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values: ["/etc/passwd"]
+
+  # =========================================================================================
+  # 2. 계정 권한 확인 및 정찰 행위 탐지 (T1078.001/.003 공통)
+  # 로그인 성공 후 현재 자신의 권한과 위치를 확인하려는 명령어 실행 감시
+  # =========================================================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/whoami"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/id"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/hostname"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/env"]}]
+
+  # =========================================================================================
+  # 3. 로컬 계정 조작 및 지속성 확보 행위 탐지 (T1078.003)
+  # 새로운 로컬 계정을 생성하거나 권한을 변경하여 백도어를 만드는 행위 감시
+  # =========================================================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/useradd"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/groupadd"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/usermod"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/sudo"]}]

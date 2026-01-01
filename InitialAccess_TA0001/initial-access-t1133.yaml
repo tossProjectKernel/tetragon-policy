@@ -1,0 +1,65 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicyNamespaced
+metadata:
+  name: "initial-access-t1133"
+  namespace: "public-service"
+spec:
+  podSelector:
+    matchLabels:
+      app: "web"
+  kprobes:
+  # =========================================================================================
+  # 1. 비정상 인바운드 연결 탐지 (T1133 진입점 확보)
+  # node가 아닌 다른 주체가 소켓 연결을 수립하는 것을 탐지
+  # =========================================================================================
+  - call: "inet_csk_accept"
+    syscall: false
+    args: [{index: 0, type: "sock"}]
+    selectors:
+    - matchBinaries:
+      - operator: "NotIn"
+        values: ["/usr/local/bin/node"]
+
+  # =========================================================================================
+  # 2. 쉘 실행 탐지 (T1133 실행 단계 가시성 확보)
+  # =========================================================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs: # /bin/sh 탐지
+      - index: 0
+        operator: "Equal"
+        values: ["/bin/sh"]
+    - matchArgs: # /bin/bash 탐지
+      - index: 0
+        operator: "Equal"
+        values: ["/bin/bash"]
+    - matchArgs: # /usr/bin/sh 탐지
+      - index: 0
+        operator: "Equal"
+        values: ["/usr/bin/sh"]
+    - matchArgs: # /usr/bin/bash 탐지
+      - index: 0
+        operator: "Equal"
+        values: ["/usr/bin/bash"]
+
+  # =========================================================================================
+  # 3. 공격자 주요 도구 및 정찰 행위 감시
+  # 접속 후 공격자가 클러스터 정보를 수집하거나 파일을 전송하는 행위를 감시
+  # =========================================================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/curl"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/wget"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/kubectl"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/apt"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/netcat"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/nc"]}]
+    - matchArgs: [{index: 0, operator: "Postfix", values: ["/socat"]}]
