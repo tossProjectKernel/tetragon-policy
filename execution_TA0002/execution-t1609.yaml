@@ -1,0 +1,33 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "execution-t1609"
+spec:
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values: 
+        - "/bin/sh"
+        - "/bin/bash"
+        - "/usr/bin/sh"
+        - "/usr/bin/bash"
+      
+      # =========================================================================================
+      # 부모 프로세스 정보 확인
+      # =========================================================================================
+      # 1. isNamespacePID: true -> 컨테이너 내부 PID 기준
+      # 2. matchPIDs: NotIn [1] -> 부모가 PID 1이 아닌 경우만 필터링
+      # 3. followForks: true -> 자식 프로세스 추적
+      # =========================================================================================
+      matchPIDs:
+      - operator: "NotIn"
+        isNamespacePID: true
+        followForks: true
+        values: [1]

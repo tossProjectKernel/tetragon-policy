@@ -1,0 +1,80 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "execution-t1053"
+spec:
+  kprobes:
+  ###############################################################
+  # 1. 파일 쓰기 내용 탐지 (vfs_write)
+  ###############################################################
+  - call: "vfs_write"
+    syscall: false
+    data:
+    - index: 0
+      type: "string"
+      source: "current_task"
+      resolve: "comm"
+    args:
+    - index: 0
+      type: "file"
+    - index: 1
+      type: "char_buf"
+      sizeArgIndex: 2
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values: 
+        - "/etc/cron"
+        - "/var/spool/cron"
+
+  ###############################################################
+  # 2. 프로세스 실행 행위 탐지 (sys_execve)
+  ###############################################################
+  - call: "sys_execve"
+    syscall: true
+    data:
+    - index: 0
+      type: "string"
+      source: "current_task"
+      resolve: "comm"
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values: 
+        - "/usr/bin/crontab"
+        - "/usr/bin/at"
+        - "/usr/bin/systemctl"
+        - "/usr/bin/kubectl"
+
+  ###############################################################
+  # 3. 소켓 추적 및 연결 탐지 (sk_alloc & tcp_connect)
+  ###############################################################
+  - call: "sk_alloc"
+    syscall: false
+    return: true
+    args: [{index: 1, type: "int"}]
+    returnArg: {index: 0, type: "sock"}
+    returnArgAction: "TrackSock"
+
+  - call: "tcp_connect"
+    syscall: false
+    data:
+    - index: 0
+      type: "string"
+      source: "current_task"
+      resolve: "comm"
+    args: [{index: 0, type: "sock"}]
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "DPort"
+        values: ["6443"]
+      matchData:
+      - index: 0
+        operator: "NotEqual"
+        values: ["kube-apiserver", "kube-proxy"]

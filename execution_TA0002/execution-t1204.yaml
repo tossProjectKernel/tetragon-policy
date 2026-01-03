@@ -1,0 +1,64 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "execution-t1204"
+spec:
+  kprobes:
+  # =========================================================================================
+  # 1. 파일 쓰기 단계 탐지 (vfs_write)
+  # curl, wget 같은 도구가 /tmp 등에 파일을 생성하고 내용을 쓰는 행위 감시
+  # =========================================================================================
+  - call: "vfs_write"
+    syscall: false
+    args:
+    - index: 0
+      type: "file" # 파일 객체
+    selectors:
+    - matchBinaries: [{operator: "In", values: ["/usr/bin/curl", "/usr/bin/wget", "/bin/curl", "/bin/wget"]}]
+      matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values: ["/tmp/", "/var/tmp/", "/dev/shm/"]
+
+  # =========================================================================================
+  # 2. 실행 권한 부여 탐지 (sys_fchmodat)
+  # /tmp 등 임시 경로의 파일에 실행 권한(x)을 부여하는 행위 감시
+  # =========================================================================================
+  - call: "sys_fchmodat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string" # 파일 경로
+    - index: 2
+      type: "int"    # 권한 모드
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values: ["/tmp/", "/var/tmp/", "/dev/shm/"]
+
+  # =========================================================================================
+  # 3. 임시 경로에서의 비정상 실행 탐지 (sys_execve) - 기존 로직 강화
+  # 부모가 누구든 관계없이 임시 경로에서 실행되는 모든 행위 탐지
+  # =========================================================================================
+  - call: "sys_execve"
+    syscall: true
+    args: [{index: 0, type: "string"}]
+    selectors:
+    - matchArgs: [{index: 0, operator: "Prefix", values: ["/tmp/"]}]
+      matchBinaries: [{operator: "NotIn", values: ["/usr/bin/apt", "/bin/apt", "/usr/bin/dpkg"]}]
+    - matchArgs: [{index: 0, operator: "Prefix", values: ["/var/tmp/"]}]
+      matchBinaries: [{operator: "NotIn", values: ["/usr/bin/apt", "/bin/apt", "/usr/bin/dpkg"]}]
+    - matchArgs: [{index: 0, operator: "Prefix", values: ["/dev/shm/"]}]
+      matchBinaries: [{operator: "NotIn", values: ["/usr/bin/apt", "/bin/apt", "/usr/bin/dpkg"]}]
+
+  # =========================================================================================
+  # 4. PID 1 (Entrypoint) 무결성 감시
+  # 컨테이너 시작 시점의 악성 도구 실행 차단
+  # =========================================================================================
+  - call: "sys_execve"
+    syscall: true
+    args: [{index: 0, type: "string"}]
+    selectors:
+    - matchPIDs: [{operator: "In", isNamespacePID: true, values: [1]}]
+      matchArgs: [{index: 0, operator: "Postfix", values: ["/curl", "/wget", "/nc", "/socat"]}]

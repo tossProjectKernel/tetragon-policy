@@ -1,0 +1,90 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "execution-t1610"
+spec:
+  kprobes:
+    ######################################################
+    # 1. 컨테이너 관리 도구 실행 탐지
+    ######################################################
+    - call: "sys_execve"
+      syscall: true
+      args:
+      - index: 0
+        type: "string"
+      selectors:
+      - matchArgs:
+        - index: 0
+          operator: "Postfix"
+          values: 
+          - "/docker"
+          - "/kubectl"
+          - "/crictl"
+          - "/runc"
+
+    ######################################################
+    # 2. 컨테이너 설정 탐지 (runc 특권 권한)
+    ######################################################
+    - call: "sys_execve"
+      syscall: true
+      args:
+      - index: 0
+        type: "string"
+      - index: 1
+        type: "string"
+      - index: 2
+        type: "string"
+      selectors:
+      - matchArgs:
+        - index: 0
+          operator: "Postfix"
+          values: ["/runc"]
+        - index: 1
+          operator: "Equal"
+          values: ["--privileged"]
+      - matchArgs:
+        - index: 0
+          operator: "Equal"
+          values: ["/usr/bin/runc"]
+        - index: 2
+          operator: "Equal"
+          values: ["--privileged"]
+
+    ######################################################
+    # 3. 컨테이너 런타임 호출 탐지 (Socket 접근)
+    ######################################################
+    - call: "sys_openat"
+      syscall: true
+      args:
+      - index: 1
+        type: "string"
+      selectors:
+      - matchArgs:
+        - index: 1
+          operator: "Postfix"
+          values: 
+          - "/docker.sock"
+          - "containerd.sock"
+
+    ######################################################
+    # 4. 인자 하이재킹 탐지 (Argument Hijacking) - 중요!
+    # 어떤 바이너리를 쓰든 인자에 소켓 경로가 포함되면 탐지
+    ######################################################
+    - call: "sys_execve"
+      syscall: true
+      args:
+      - index: 1
+        type: "string"
+      - index: 2
+        type: "string"
+      - index: 3
+        type: "string"
+      selectors:
+      - matchArgs:
+        - index: 2
+          operator: "Postfix"
+          values: ["/containerd.sock", "/docker.sock"]
+      - matchArgs:
+        - index: 3
+          operator: "Postfix"
+          values: ["/containerd.sock", "/docker.sock"]
