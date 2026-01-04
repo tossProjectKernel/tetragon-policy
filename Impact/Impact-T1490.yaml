@@ -9,27 +9,48 @@ spec:
       operator: "Exists"
 
   kprobes:
-# [2] 파일 삭제 행위 탐지 (unlinkat)
+  # =========================================================
+  # [Part 1] 백업 파일 삭제 탐지 (Syscall: sys_unlinkat)
+  # 최신 리눅스(glibc) 환경 대응 (인자 인덱스: 1)
+  # Equal 대신 Prefix/Postfix를 사용하여 오류를 방지한다.
+  # =========================================================
   - call: "sys_unlinkat"
     syscall: true
     args:
     - index: 1
       type: "string"
     selectors:
+    # [조건 A] Etcd 및 백업 경로 (Prefix)
     - matchArgs:
       - index: 1
         operator: "Prefix"
         values:
         - "/var/lib/etcd"
         - "/backup"
+        - "/var/backups"
+        - "/mnt/backup"
+      matchActions:
+      - action: Post
+    
+    # [조건 B] 스냅샷 파일 확장자 (Postfix)
+    - matchArgs:
+      - index: 1
+        operator: "Postfix"
+        values:
+        - ".db"
+        - ".snap"
+        - ".bak"
       matchActions:
       - action: Post
 
-  # [3] 파일 삭제 행위 탐지 (unlink - 구형 호환성 및 확실한 탐지용)
+  # =========================================================
+  # [Part 2] 백업 파일 삭제 탐지 (Syscall: sys_unlink)
+  # Alpine(Busybox) 및 구형 환경 대응 (인자 인덱스: 0)
+  # =========================================================
   - call: "sys_unlink"
     syscall: true
     args:
-    - index: 0           # unlink는 인자가 1개이며 index 0이 경로임
+    - index: 0           # unlink는 인자가 1개이므로 0번이다.
       type: "string"
     selectors:
     - matchArgs:
@@ -38,10 +59,15 @@ spec:
         values:
         - "/var/lib/etcd"
         - "/backup"
+        - "/var/backups"
+        - "/mnt/backup"
       matchActions:
       - action: Post
 
-  # [4] 디렉터리 삭제 행위 탐지 (rmdir)
+  # =========================================================
+  # [Part 3] 백업 디렉터리 삭제 탐지 (Syscall: sys_rmdir)
+  # 백업 폴더 자체를 통째로 날리는 행위를 탐지한다.
+  # =========================================================
   - call: "sys_rmdir"
     syscall: true
     args:
@@ -54,5 +80,7 @@ spec:
         values:
         - "/var/lib/etcd"
         - "/backup"
+        - "/var/backups"
+        - "/mnt/backup"
       matchActions:
       - action: Post

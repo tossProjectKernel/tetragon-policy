@@ -9,31 +9,53 @@ spec:
       operator: "Exists"
 
   kprobes:
-  # -----------------------------------------------------------
-  # [1] UDP Flood 탐지 (hping3 전용 필터링)
-  # sys_sendto를 감시하되, 실행한 바이너리가 hping3일 때만 로그를 남깁니다.
-  # 노이즈: 0%
-  # -----------------------------------------------------------
+  # =========================================================
+  # [Part 1] 무한 데이터 소스 접근 탐지 (Syscall: sys_openat)
+  # 파일 읽기(read) 전에는 반드시 열기(open)가 선행되어야 합니다.
+  # cat, cp, dd 등 어떤 도구든 /dev/zero를 열면 여기서 잡힙니다.
+  # =========================================================
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/dev/zero"
+        - "/dev/urandom"
+        - "/dev/random"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 2] UDP/ICMP Flooding 행위 탐지 (Syscall: sys_sendto)
+  # hping3가 실제로 패킷을 전송하는 행위를 탐지한다.
+  # =========================================================
   - call: "sys_sendto"
     syscall: true
     args:
     - index: 4
-      type: "sockaddr"
+      type: "sockaddr" 
     - index: 2
-      type: "size_t"
+      type: "size_t" 
     selectors:
     - matchBinaries:
       - operator: "In"
         values:
-        - "/usr/sbin/hping3"  # Alpine 등 대부분의 배포판 경로
-        - "/usr/bin/hping3"   # 혹시 모를 다른 경로 대비
+        - "/usr/sbin/hping3"
+        - "/usr/bin/hping3"
         - "/bin/hping3"
+        - "/sbin/hping3"
       matchActions:
       - action: Post
 
-  # -----------------------------------------------------------
-  # [2] 공유 메모리 접근 탐지 (기존 유지)
-  # -----------------------------------------------------------
+  # =========================================================
+  # [Part 3] 공유 메모리 고갈 시도 탐지 (LSM Hook: security_file_open)
+  # /dev/shm에 파일을 생성하려는 시도를 탐지한다.
+  # =========================================================
   - call: "security_file_open"
     syscall: false
     args:
@@ -43,35 +65,33 @@ spec:
     - matchArgs:
       - index: 0
         operator: "Prefix"
-        values: ["/dev/shm/"]
-      matchActions: [{action: Post}]
+        values: ["/dev/shm"]
+      matchActions:
+      - action: Post
 
-  # -----------------------------------------------------------
-  # [3] 디스크 압박 탐지 (vfs_write)
-  # -----------------------------------------------------------
-  - call: "vfs_write"
-    syscall: false
-    args:
-    - index: 0
-      type: "file"
-    - index: 2
-      type: "size_t"
-    selectors: [{matchActions: [{action: Post}]}]
-
-  # -----------------------------------------------------------
-  # [4] API 서버 무한 요청 탐지 (tcp_connect)
-  # -----------------------------------------------------------
+  # =========================================================
+  # [Part 4] API 서버 무한 요청 탐지 (Syscall: tcp_connect)
+  # curl이나 wget이 API 서버에 반복 연결을 시도하는 행위를 탐지한다.
+  # =========================================================
   - call: "tcp_connect"
     syscall: false
     args:
     - index: 0
       type: "sock"
     selectors:
-    - matchArgs:      
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/bin/curl"
+        - "/bin/curl"
+        - "/usr/bin/wget"
+        - "/bin/wget"
+      matchArgs:      
       - index: 0
         operator: "DAddr"
-        values: ["10.96.0.1"]
+        values: ["10.96.0.1"] # K8s API Server IP
       - index: 0
         operator: "DPort"
         values: ["443"]
-      matchActions: [{action: Post}]
+      matchActions:
+      - action: Post

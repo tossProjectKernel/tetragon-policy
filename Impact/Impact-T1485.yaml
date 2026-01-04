@@ -3,6 +3,8 @@ kind: TracingPolicy
 metadata:
   name: "impact-t1485"
 spec:
+  # [탐지 대상 설정] 
+  # 호스트 프로세스를 제외하고, 파드 내부에서 발생하는 이벤트만 감시한다.
   podSelector:
     matchExpressions:
     - key: "k8s:io.kubernetes.pod.namespace"
@@ -10,7 +12,9 @@ spec:
 
   kprobes:
   # =========================================================
-  # [Part 0] 프로세스 실행 감시
+  # [Part 1] 파괴 도구 실행 탐지 (Syscall: sys_execve)
+  # 데이터 파괴를 목적으로 하는 시스템 도구의 실행 자체를 탐지한다.
+  # 상대 경로를 이용한 삭제 시도 등 구체적인 행위 이전에 의도를 파악한다.
   # =========================================================
   - call: "sys_execve"
     syscall: true
@@ -22,102 +26,128 @@ spec:
       - index: 0
         operator: "Postfix"
         values:
+        # [관리 리소스 및 데이터 파괴 도구]
         - "/kubectl"
-        - "/rm"
-        - "/dd"
         - "/shred"
         - "/wipe"
+        - "/scrub"
+        - "/rm"
+        - "/dd"
       matchActions:
       - action: Post
 
   # =========================================================
-  # [Part 1] 네트워크 통신 감시
+  # [Part 2] 블록 디바이스 파괴 시도 탐지 (Syscall: sys_openat)
+  # 파일 시스템을 거치지 않고 디스크 장치에 직접 쓰기를 시도하는 행위를 탐지한다.
   # =========================================================
-  - call: "tcp_connect"
-    syscall: false
+  - call: "sys_openat"
+    syscall: true
     args:
-    - index: 0
-      type: "sock"
+    - index: 1
+      type: "string"
     selectors:
     - matchArgs:
-      - index: 0
-        operator: "DPort"
-        values: ["6443"] 
-      matchActions:
-      - action: Post
-
-  # =========================================================
-  # [Part 2] 와이퍼 준비 감시
-  # =========================================================
-  - call: "security_file_open"
-    syscall: false
-    args:
-    - index: 0
-      type: "file"
-    selectors:
-    - matchArgs:
-      - index: 0
-        operator: "Prefix"
-        values: 
-        - "/dev/urandom"
-        - "/dev/zero"
-      matchActions:
-      - action: Post
-
-  # =========================================================
-  # [Part 3] 중요 데이터 덮어쓰기 감시 (vfs_write)
-  # =========================================================
-  - call: "vfs_write"
-    syscall: false
-    args:
-    - index: 0
-      type: "file"
-    - index: 2
-      type: "size_t" 
-    selectors:
-    - matchArgs:
-      - index: 0
+      - index: 1
         operator: "Prefix"
         values:
-        - "/dev/sd"
-        - "/boot/"
-        - "/etc/"
-        - "/bin/"
-        - "/usr/bin/"
-        - "/var/" 
+        - "/dev/sd"   # SCSI/SATA Disk
+        - "/dev/vd"   # Virtual Disk
+        - "/dev/nvme" # NVMe Disk
+        - "/dev/dm-"  # Device Mapper
       matchActions:
       - action: Post
 
   # =========================================================
-  # [Part 4. 수정됨] 파일 삭제 감시 (sys_unlinkat)
-  # LSM 훅 대신 시스템 콜을 사용하여 '파일명 문자열'을 직접 캡처합니다.
-  # python의 os.remove()는 내부적으로 unlinkat을 호출합니다.
+  # [Part 3-1] 파일 삭제 탐지 (Syscall: sys_unlinkat)
+  # 최신 리눅스(glibc) 환경에서 파일 삭제 시 호출되는 시스템 콜을 탐지한다.
+  # 파일 경로가 1번 인자(Index 1)에 위치한다.
   # =========================================================
   - call: "sys_unlinkat"
     syscall: true
     args:
     - index: 1
-      type: "string" # 파일 경로를 문자열로 가져옴
-    selectors:
-    - matchActions:
-      - action: Post
-  - call: "sys_unlink"
-    syscall: true
-    args:
-    - index: 0           # unlink는 인자가 1개이며 index 0이 경로입니다.
       type: "string"
     selectors:
-    - matchActions:
+    # [조건 A] 중요 시스템 경로 (Prefix)
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/boot/"
+        - "/etc/"
+        - "/var/lib/"
+        - "/mnt/"
+    
+    # [조건 B] 중요 파일명 및 확장자 (Postfix)
+    # 상대 경로로 삭제되더라도 파일명 패턴을 통해 탐지한다.
+    - matchArgs:
+      - index: 1
+        operator: "Postfix"
+        values:
+        - ".db"
+        - ".sql"
+        - ".yaml"
+        - ".conf"
+        - ".bak"
+        - "passwd"
+        - "shadow"
+      matchActions:
       - action: Post
 
   # =========================================================
-  # [Part 5. 수정됨] 디렉터리 삭제 감시 (sys_unlinkat / sys_rmdir)
+  # [Part 3-2] 파일 삭제 탐지 (Syscall: sys_unlink)
+  # Alpine Linux(Busybox)나 구형 바이너리에서 사용되는 삭제 시스템 콜을 탐지한다.
+  # 파일 경로가 0번 인자(Index 0)에 위치한다.
+  # =========================================================
+  - call: "sys_unlink"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    # [조건 A] 중요 시스템 경로 (Prefix)
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/boot/"
+        - "/etc/"
+        - "/var/lib/"
+        - "/mnt/"
+    
+    # [조건 B] 중요 파일명 및 확장자 (Postfix)
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - ".db"
+        - ".sql"
+        - ".yaml"
+        - ".conf"
+        - ".bak"
+        - "passwd"
+        - "shadow"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 4] 디렉터리 삭제 탐지 (Syscall: sys_rmdir)
+  # 빈 디렉터리 삭제 시 발생하는 시스템 콜을 탐지한다.
   # =========================================================
   - call: "sys_rmdir"
     syscall: true
     args:
     - index: 0
-      type: "string" # 디렉터리 경로를 문자열로 가져옴
+      type: "string"
     selectors:
-    - matchActions:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/boot/"
+        - "/etc/"
+        - "/var/"
+        - "/mnt/"
+        - "/usr/"
+      matchActions:
       - action: Post

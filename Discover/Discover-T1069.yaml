@@ -4,6 +4,7 @@ metadata:
   name: "discovery-t1069"
 spec:
   # [탐지 대상 설정] 
+  # 호스트 프로세스를 제외하고, 파드 내부에서 발생하는 이벤트만 감시한다.
   podSelector:
     matchExpressions:
     - key: "k8s:io.kubernetes.pod.namespace"
@@ -11,9 +12,8 @@ spec:
 
   kprobes:
   # ===========================================================
-  # [Part 1] 의심스러운 프로세스 실행 탐지 (Syscall: sys_execve)
-  # 프로세스가 새로 실행될 때 발생하는 시스템 콜을 탐지한다.
-  # 공격자가 권한 확인 및 정찰을 위해 도구를 실행하는 시점을 포착하기 위함이다.
+  # [Part 1] 권한 정찰 및 관리 도구 실행 탐지 (Syscall: sys_execve)
+  # 공격자가 자신의 권한이나 그룹 정보를 확인하기 위해 도구를 실행하는 시점을 탐지한다.
   # ===========================================================
   - call: "sys_execve"
     syscall: true
@@ -25,70 +25,30 @@ spec:
       - index: 0
         operator: "Postfix" 
         values:
-        # [관리 도구 탐지]
-        # "kubectl auth can-i --list", "kubectl get clusterrolebindings" 등
-        # 공격자가 자신의 K8s 권한을 확인하거나, 관리자(ClusterRole) 정보를 조회할 때 탐지한다.
+        # [K8s 권한/RBAC 확인 도구]
+        # "kubectl auth can-i", "kubectl get rolebindings" 등을 통해
+        # 클러스터 내 권한을 조회하는 행위를 탐지한다.
         - "/kubectl"
         
-        # [시스템 권한 정찰 도구 탐지 (T1069)]
-        # "id", "groups" 명령어를 통해 현재 컨테이너 사용자의 UID/GID 및 그룹을 확인할 때 탐지한다.
+        # [시스템/로컬 그룹 확인 도구 (T1069)]
+        # "id", "groups", "whoami" 등을 실행하여 
+        # 현재 컨테이너 계정의 UID/GID 및 소속 그룹을 식별하는 행위를 탐지한다.
         - "/id"
         - "/whoami"
         - "/groups"
         - "/getent"
 
-        # [API 직접 호출 공격 도구 탐지]
-        # "curl -k -H ...", "python3 -c ..." 등을 사용하여 
-        # kubectl 없이 API 서버에 직접 요청을 보내 권한을 확인할 때 탐지한다.
+        # [API 직접 호출 도구]
+        # kubectl 없이 curl이나 스크립트를 이용해 API 서버에 권한을 질의하는 행위를 탐지한다.
         - "/python3"
         - "/python"
         - "/curl"
         - "/wget"
 
   # ===========================================================
-  # [Part 2] 파일 접근 탐지 (Syscall: sys_openat)
-  # 파일 시스템에서 파일을 열 때 발생하는 시스템 콜을 탐지한다.
-  # 공격자가 권한 정보를 얻기 위해 설정 파일이나 시스템 파일을 열람하는 것을 잡기 위함이다.
-  # ===========================================================
-  - call: "sys_openat"
-    syscall: true
-    args:
-    - index: 1
-      type: "string" # 파일 경로
-    selectors:
-    - matchArgs:
-      # [전략 1] 절대 경로 탐지
-      - index: 1
-        operator: "Prefix"
-        values:
-        # [자격 증명 설정 파일 탐지]
-        # kubectl 실행 시 "/root/.kube/config"를 참조하거나,
-        # 노드 권한 탈취를 위해 "/var/lib/kubelet/pki" 인증서를 읽으려 할 때 탐지한다.
-        - "/root/.kube/"
-        - "/home/"
-        - "/var/lib/kubelet/pki"
-        - "/etc/kubernetes/pki"
-
-      # [전략 2] 파일명 패턴 탐지
-      - index: 1
-        operator: "Postfix"
-        values:
-        # [K8s 캐시 정보 탐지]
-        # kubectl이 API 리소스 정보를 확인하기 위해 캐시 파일(serverresources.json)을 열 때 탐지한다.
-        - "/.kube/config"
-        - "serverresources.json"
-        
-        # [시스템 그룹/사용자 정보 파일 탐지 (T1069)]
-        # "cat /etc/group" 명령어로 시스템 내 그룹 리스트를 확인하거나,
-        # "/etc/passwd", "/etc/sudoers"를 읽어 권한 상승 대상을 찾으려 할 때 탐지한다.
-        - "/etc/passwd"
-        - "/etc/group"
-        - "/etc/sudoers"
-
-  # ===========================================================
-  # [Part 3] 민감 파일 접근 탐지 (LSM Hook: security_file_open)
-  # 커널 보안 모듈 단계에서 파일 접근 권한을 확인할 때 탐지한다. (Part 2보다 강력함)
-  # 스크립트 언어 등을 이용한 교묘한 파일 접근을 잡아내기 위함이다.
+  # [Part 2] 권한 관련 민감 파일 접근 탐지 (LSM Hook: security_file_open)
+  # 권한 정보를 담고 있는 로컬 시스템 파일이나 API 인증 토큰을 읽는 행위를 탐지한다.
+  # 도구 실행 없이 'cat' 등으로 파일만 읽는 경우도 여기서 잡아낸다.
   # ===========================================================
   - call: "security_file_open"
     syscall: false
@@ -100,35 +60,23 @@ spec:
       - index: 0
         operator: "Prefix"
         values:
-        - "/root/.kube"
-        - "/var/lib/kubelet/pki"
-        - "/etc/kubernetes/pki"
+        # [로컬 그룹 및 권한 파일 (T1069 핵심)]
+        # "/etc/group"을 읽어 그룹 목록을 확인하거나, "/etc/sudoers"를 읽어
+        # sudo 권한 여부를 확인하려는 시도를 탐지한다.
+        - "/etc/group"
+        - "/etc/passwd"
+        - "/etc/sudoers"
         
-        # [서비스 계정 토큰 탈취 탐지]
-        # "TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" 명령어 실행 시,
-        # 또는 Python 스크립트에서 "open('/var/run/.../token')" 함수로 토큰을 읽을 때 탐지한다.
-        - "/run/secrets/kubernetes.io/serviceaccount/"
-
-  # ===========================================================
-  # [Part 4] 네트워크 연결 탐지 (Kernel Hook: tcp_connect)
-  # 프로세스가 외부 서버나 내부망으로 TCP 연결을 맺을 때 탐지한다.
-  # 도구가 실행된 후 실제로 API 서버와 통신이 이루어지는지 확인하기 위함이다.
-  # ===========================================================
-  - call: "tcp_connect"
-    syscall: false
-    args:
-    - index: 0
-      type: "sock"
-    selectors:
-    # [조건 A] API Server 정밀 탐지 (AND 조건)
-    # 목적지 IP가 10.96.0.1 이면서 동시에 포트가 443인 경우만 탐지한다.
-    - matchArgs:      
-      - index: 0
-        operator: "DAddr"
-        values: ["10.96.0.1"]
-      - index: 0
-        operator: "DPort"
-        values: ["443"]
-      # [API 직접 호출 탐지]
-      # "curl -k ... https://kubernetes.default.svc..." 명령어나
-      # Python의 "urllib.request.urlopen"을 통해 API 서버에 권한 정보를 질의할 때 탐지한다.
+        # [API 접근용 자격 증명]
+        # RBAC 정보를 API 서버에 물어보려면 토큰이 필수적이다.
+        # 이 파일을 읽는 순간을 포착하여 API 권한 조회 시도를 탐지한다.
+        - "/run/secrets/kubernetes.io/serviceaccount"
+        - "/var/run/secrets/kubernetes.io/serviceaccount"
+        
+        # [관리자 설정 파일]
+        # 탈취한 Kubeconfig나 노드 인증서를 이용해 권한을 확인하려는 시도를 탐지한다.
+        - "/root/.kube/config"
+        - "/etc/kubernetes/pki"
+        - "/var/lib/kubelet/pki"
+      matchActions:
+      - action: Post
