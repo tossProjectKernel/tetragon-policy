@@ -1,0 +1,58 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1490"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+# [2] 파일 삭제 행위 탐지 (unlinkat)
+  - call: "sys_unlinkat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/var/lib/etcd"
+        - "/backup"
+      matchActions:
+      - action: Post
+
+  # [3] 파일 삭제 행위 탐지 (unlink - 구형 호환성 및 확실한 탐지용)
+  - call: "sys_unlink"
+    syscall: true
+    args:
+    - index: 0           # unlink는 인자가 1개이며 index 0이 경로임
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/var/lib/etcd"
+        - "/backup"
+      matchActions:
+      - action: Post
+
+  # [4] 디렉터리 삭제 행위 탐지 (rmdir)
+  - call: "sys_rmdir"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/var/lib/etcd"
+        - "/backup"
+      matchActions:
+      - action: Post

@@ -1,0 +1,123 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1485"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # =========================================================
+  # [Part 0] 프로세스 실행 감시
+  # =========================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "/kubectl"
+        - "/rm"
+        - "/dd"
+        - "/shred"
+        - "/wipe"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 1] 네트워크 통신 감시
+  # =========================================================
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "DPort"
+        values: ["6443"] 
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 2] 와이퍼 준비 감시
+  # =========================================================
+  - call: "security_file_open"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values: 
+        - "/dev/urandom"
+        - "/dev/zero"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 3] 중요 데이터 덮어쓰기 감시 (vfs_write)
+  # =========================================================
+  - call: "vfs_write"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    - index: 2
+      type: "size_t" 
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/dev/sd"
+        - "/boot/"
+        - "/etc/"
+        - "/bin/"
+        - "/usr/bin/"
+        - "/var/" 
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 4. 수정됨] 파일 삭제 감시 (sys_unlinkat)
+  # LSM 훅 대신 시스템 콜을 사용하여 '파일명 문자열'을 직접 캡처합니다.
+  # python의 os.remove()는 내부적으로 unlinkat을 호출합니다.
+  # =========================================================
+  - call: "sys_unlinkat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string" # 파일 경로를 문자열로 가져옴
+    selectors:
+    - matchActions:
+      - action: Post
+  - call: "sys_unlink"
+    syscall: true
+    args:
+    - index: 0           # unlink는 인자가 1개이며 index 0이 경로입니다.
+      type: "string"
+    selectors:
+    - matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 5. 수정됨] 디렉터리 삭제 감시 (sys_unlinkat / sys_rmdir)
+  # =========================================================
+  - call: "sys_rmdir"
+    syscall: true
+    args:
+    - index: 0
+      type: "string" # 디렉터리 경로를 문자열로 가져옴
+    selectors:
+    - matchActions:
+      - action: Post

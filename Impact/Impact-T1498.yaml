@@ -1,0 +1,90 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1498"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # =========================================================
+  # [1] API 서버 통신 감시 (tcp_connect) - 가장 확실함
+  # 인자나 옵션 순서 상관없이, API 서버로 패킷을 보내면 무조건 탐지.
+  # =========================================================
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    - matchArgs:      
+      - index: 0
+        operator: "DAddr"
+        values: ["10.96.0.1"] # [중요] kubectl get svc kubernetes IP 입력
+      - index: 0
+        operator: "DPort"
+        values: ["443"]       # HTTPS 포트
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [2] 프로세스 실행 감시 (도구 이름만 탐지)
+  # 인자(args) 파싱이 복잡하니, 단순히 'curl'이나 'hping3'가 실행됐는지만 봅니다.
+  # =========================================================
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "/hping3"
+        - "/curl"    # API 공격에 사용된 도구
+        - "/kubectl" # 정찰 도구
+        - "python3"
+        - "python"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [3] Raw Socket 생성 감시 (DoS 공격용)
+  # =========================================================
+  - call: "sys_socket"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+    - index: 1
+      type: "int"
+    - index: 2
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Equal" 
+        values: ["3", "524291"]
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [4] 토큰 파일 접근 (초기 탈취 단계)
+  # =========================================================
+  - call: "security_file_open"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/run/secrets/kubernetes.io/serviceaccount"
+        - "/var/run/secrets/kubernetes.io/serviceaccount"
+      matchActions:
+      - action: Post

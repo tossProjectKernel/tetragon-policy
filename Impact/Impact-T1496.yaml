@@ -1,0 +1,158 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1496"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+# =========================================================
+  # [2] 하드웨어 토폴로지 스캔 탐지 (로그 기반 핵심 패턴)
+  # 로그에 다수 등장한 /sys/devices, /sys/bus/cpu 접근을 탐지합니다.
+  # 일반 앱은 이 경로들을 '순회(Traversal)'하지 않습니다.
+  # =========================================================
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        # 로그에서 확인된 경로들 (CPU 코어 및 버스 정보 스캔)
+        - "/sys/devices/system/cpu"
+        - "/sys/bus/cpu/devices"
+        - "/proc/cpuinfo"
+        - "/proc/self/cpuset"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [3] 성능 최적화 시도 탐지 (MSR 및 HugePages)
+  # 채굴기가 성능을 위해 커널/하드웨어 설정을 확인하는 행위
+  # =========================================================
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/dev/cpu"                  # MSR 레지스터 접근
+        - "/sys/kernel/mm/hugepages"  # HugePages 설정 확인
+        - "/proc/sys/vm/nr_hugepages"
+      matchActions:
+      - action: Post
+
+  - call: "sys_socket"
+    syscall: true
+    args:
+    - index: 0
+      type: "int" # Domain
+    - index: 1
+      type: "int" # Type (SOCK_RAW 확인용)
+    - index: 2
+      type: "int" # Protocol
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Equal"
+        values:
+        - "3"       # C언어 바이너리 (hping3)
+        - "524291"  # Python/Go 등 (SOCK_RAW | SOCK_CLOEXEC)
+      matchActions:
+      - action: PostapiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1496"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # =========================================================
+  # [2] 하드웨어 토폴로지 스캔 탐지 (채굴기 행동)
+  # =========================================================
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/sys/devices/system/cpu"
+        - "/sys/bus/cpu/devices"
+        - "/proc/cpuinfo"
+        - "/proc/self/cpuset"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [3] 성능 최적화 시도 탐지 (MSR 및 HugePages)
+  # =========================================================
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/dev/cpu"
+        - "/sys/kernel/mm/hugepages"
+        - "/proc/sys/vm/nr_hugepages"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [DoS] Raw Socket 생성 감시 (hping3 등)
+  # =========================================================
+  - call: "sys_socket"
+    syscall: true
+    args:
+    - index: 0
+      type: "int"
+    - index: 1
+      type: "int"
+    - index: 2
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Equal"
+        values:
+        - "3"       # SOCK_RAW (C언어)
+        - "524291"  # SOCK_RAW | SOCK_CLOEXEC (Python 등)
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [4] 네트워크 이상 징후 감시 (Outbound Connection Monitor)
+  # 특정 포트나 IP를 지정하지 않고, 외부로 나가는 '모든' TCP 연결을 잡습니다.
+  # (로그 양이 많아질 수 있으니 분석 시 내부 IP를 필터링해야 합니다)
+  # =========================================================
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    # 필터(selectors) 없이 모든 연결을 로깅합니다.
+    # 즉, 파드가 어딘가로 연결하려고 시도하면 무조건 잡습니다.
+    - matchActions:
+      - action: Post

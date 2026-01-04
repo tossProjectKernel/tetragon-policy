@@ -1,0 +1,25 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1499-1"
+spec:
+  # 사용자님의 환경에서 검증된 Selector 유지
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  # -----------------------------------------------------------
+  # [1] Tracepoints: Fork Bomb 탐지 (성공했던 설정 유지)
+  # -----------------------------------------------------------
+  tracepoints:
+  - subsystem: "sched"
+    event: "sched_process_fork"
+    args:
+    - index: 0
+      type: "int"    # parent pid
+    - index: 1
+      type: "int"    # child pid
+    selectors:
+    - matchActions:
+      - action: Post

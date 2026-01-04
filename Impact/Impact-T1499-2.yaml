@@ -1,0 +1,77 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "impact-t1499-2"
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # -----------------------------------------------------------
+  # [1] UDP Flood 탐지 (hping3 전용 필터링)
+  # sys_sendto를 감시하되, 실행한 바이너리가 hping3일 때만 로그를 남깁니다.
+  # 노이즈: 0%
+  # -----------------------------------------------------------
+  - call: "sys_sendto"
+    syscall: true
+    args:
+    - index: 4
+      type: "sockaddr"
+    - index: 2
+      type: "size_t"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values:
+        - "/usr/sbin/hping3"  # Alpine 등 대부분의 배포판 경로
+        - "/usr/bin/hping3"   # 혹시 모를 다른 경로 대비
+        - "/bin/hping3"
+      matchActions:
+      - action: Post
+
+  # -----------------------------------------------------------
+  # [2] 공유 메모리 접근 탐지 (기존 유지)
+  # -----------------------------------------------------------
+  - call: "security_file_open"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values: ["/dev/shm/"]
+      matchActions: [{action: Post}]
+
+  # -----------------------------------------------------------
+  # [3] 디스크 압박 탐지 (vfs_write)
+  # -----------------------------------------------------------
+  - call: "vfs_write"
+    syscall: false
+    args:
+    - index: 0
+      type: "file"
+    - index: 2
+      type: "size_t"
+    selectors: [{matchActions: [{action: Post}]}]
+
+  # -----------------------------------------------------------
+  # [4] API 서버 무한 요청 탐지 (tcp_connect)
+  # -----------------------------------------------------------
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    - matchArgs:      
+      - index: 0
+        operator: "DAddr"
+        values: ["10.96.0.1"]
+      - index: 0
+        operator: "DPort"
+        values: ["443"]
+      matchActions: [{action: Post}]
