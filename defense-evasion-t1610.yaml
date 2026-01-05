@@ -1,0 +1,56 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: defense-evasion-t1610
+spec:
+  # podSelector를 제거하여 모든 파드 및 호스트에서의 배포 행위를 전수 감시합니다.
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0 # 실행된 바이너리 경로 (예: /usr/bin/kubectl)
+      type: "string"
+    - index: 1 # 첫 번째 인자 (예: run, create, apply)
+      type: "string"
+    selectors:
+    # 1. Kubernetes 리소스 배포 시도 감지 (T1610)
+    # 공격자가 kubectl을 사용하여 악성 파드나 DaemonSet 등을 배포하는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["kubectl"]
+      - index: 1
+        operator: "Equal"
+        values:
+        - "run"    # 단일 파드 생성
+        - "create" # 리소스 생성
+        - "apply"  # YAML 파일을 통한 배포
+        - "debug"  # Ephemeral 컨테이너 생성 (회피 용도)
+      matchActions:
+      - action: Post
+
+    # 2. 컨테이너 런타임 직접 실행 감지 (T1610)
+    # 도커 소켓이 노출된 환경에서 docker/podman 등을 이용해 직접 컨테이너를 띄우는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["docker", "podman", "crictl", "nerdctl"]
+      - index: 1
+        operator: "Equal"
+        values:
+        - "run"
+        - "create"
+        - "start"
+      matchActions:
+      - action: Post
+
+    # 3. Helm을 이용한 배포 시도 감지 (T1610)
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["helm"]
+      - index: 1
+        operator: "Equal"
+        values: ["install", "upgrade"]
+      matchActions:
+      - action: Post
