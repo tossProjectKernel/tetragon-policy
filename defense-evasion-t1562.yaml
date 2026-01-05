@@ -3,57 +3,17 @@ kind: TracingPolicy
 metadata:
   name: defense-evasion-t1562
 spec:
-  # podSelector를 제거하여 클러스터 내 모든 파드와 호스트에서 발생하는 방어 무력화 시도를 감시합니다.
   kprobes:
   - call: "sys_execve"
     syscall: true
     args:
-    - index: 0 # 실행된 바이너리 경로
-      type: "string"
-    - index: 1 # 첫 번째 인자 (Arguments)
+    - index: 0 # 바이너리 경로 (가장 확실한 지점)
       type: "string"
     selectors:
-    # 1. 보안 서비스 및 데몬 중지/비활성화 (T1562.001, T1562.012)
-    # auditd, syslog, rsyslog 등 로깅 서비스 중단 시도 탐지
     - matchArgs:
       - index: 0
         operator: "Postfix"
-        values: ["systemctl", "service"]
-      - index: 1
-        operator: "Equal"
-        values: ["stop", "disable", "kill", "mask"]
-      matchActions:
-      - action: Post
-
-    # 2. 보안 제어 기능 해제 (SELinux/AppArmor) (T1562.001)
-    # 커널의 강제 접근 제어(MAC) 기능을 비활성화하여 보호막을 제거하는 행위 탐지
-    - matchArgs:
-      - index: 0
-        operator: "Postfix"
-        values:
-        - "setenforce"  # SELinux 비활성화 (0) 시도
-        - "aa-teardown" # AppArmor 전체 중지
-        - "aa-disable"
-      matchActions:
-      - action: Post
-
-    # 3. 시스템 방화벽 무력화 (T1562.004)
-    # iptables 규칙 초기화(-F)나 ufw 중단을 통해 네트워크 통제를 해제하는 행위 탐지
-    - matchArgs:
-      - index: 0
-        operator: "Postfix"
-        values: ["iptables", "ufw", "nft", "firewalld"]
-      - index: 1
-        operator: "Equal"
-        values: ["-F", "flush", "disable", "stop"]
-      matchActions:
-      - action: Post
-
-    # 4. 로그 파일 삭제 및 흔적 지우기 (T1562.002, T1562.003)
-    # 흔적을 남기지 않기 위해 로그 파일을 파쇄(shred)하거나 비우는 행위 탐지
-    - matchArgs:
-      - index: 0
-        operator: "Postfix"
-        values: ["rm", "shred", "truncate", "history"]
+        # 인자값(index: 1, 2) 조건을 삭제하여 pkill, kill 등이 실행되면 무조건 포착
+        values: ["pkill", "kill", "killall", "systemctl", "rm"]
       matchActions:
       - action: Post
