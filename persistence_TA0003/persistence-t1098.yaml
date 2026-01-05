@@ -1,0 +1,61 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: persistence-t1098
+spec:
+  # [수정] 모든 네임스페이스의 파드를 명시적으로 감시 대상으로 지정
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+  
+  kprobes:
+  # 1. 자격 증명 탈취 시도 탐지: Service Account 토큰 및 Secret 접근 감시
+  - call: "__x64_sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/var/run/secrets/kubernetes.io/serviceaccount/"
+
+  # 2. RBAC 조작 및 권한 오용 탐지: kubectl을 통한 bind, escalate, impersonate 등 감시
+  - call: "__x64_sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string" # 바이너리 경로
+    - index: 1
+      type: "string" # argv[1]
+    - index: 2
+      type: "string" # argv[2]
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["/kubectl"] # 경로와 상관없이 끝이 /kubectl이면 매칭
+      - index: 1
+        operator: "Equal"
+        values: ["clusterrolebinding", "bind", "escalate", "impersonate"]
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["/kubectl"]
+      - index: 2
+        operator: "Equal"
+        values: ["--as"]
+
+  # 3. 네트워크를 통한 직접적인 API 조작 시도 탐지 (curl, wget 활용)
+  - call: "tcp_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    selectors:
+    - matchBinaries:
+      - operator: "In"
+        values: ["/usr/bin/curl", "/usr/bin/wget", "/usr/local/bin/curl"]

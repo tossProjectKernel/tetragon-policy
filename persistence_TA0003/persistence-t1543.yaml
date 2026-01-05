@@ -1,0 +1,51 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: persistence-t1543
+spec:
+  kprobes:
+  # 1. Systemd 서비스 파일 수정/생성 탐지 (Prefix 사용)
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1
+      type: "string" 
+    - index: 2
+      type: "int"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values:
+        - "/etc/systemd/system/"
+        
+  # 2. systemctl 명령어 실행 탐지
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values:
+        - "/usr/bin/systemctl"
+    - matchArgs:
+      - index: 0
+        operator: "Equal"
+        values:
+        - "/bin/systemctl"
+
+  # 3. 서비스 파일 권한 변경 탐지
+  - call: "sys_chmod"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/etc/systemd/system/"
