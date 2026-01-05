@@ -10,9 +10,9 @@ spec:
 
   kprobes:
   # =========================================================
-  # [Part 1] 무한 데이터 소스 접근 탐지 (Syscall: sys_openat)
-  # 파일 읽기(read) 전에는 반드시 열기(open)가 선행되어야 합니다.
-  # cat, cp, dd 등 어떤 도구든 /dev/zero를 열면 여기서 잡힙니다.
+  # [Part 1-1] 무한 데이터 소스 접근 탐지 (Syscall: sys_openat)
+  # 파일 읽기(read) 전에는 반드시 열기(open)가 선행되어야 한다.
+  # cat, cp, dd 등 어떤 도구든 /dev/zero를 열면 여기서 잡힌다.
   # =========================================================
   - call: "sys_openat"
     syscall: true
@@ -22,6 +22,26 @@ spec:
     selectors:
     - matchArgs:
       - index: 1
+        operator: "Prefix"
+        values:
+        - "/dev/zero"
+        - "/dev/urandom"
+        - "/dev/random"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 1-2] 무한 데이터 소스 접근 탐지 (Syscall: sys_open)
+  # BusyBox 기반의 dd, cat 등이 /dev/zero를 열 때 사용되는 구형 호출을 탐지한다.
+  # =========================================================
+  - call: "sys_open"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
         operator: "Prefix"
         values:
         - "/dev/zero"

@@ -37,7 +37,7 @@ spec:
       - action: Post
 
   # =========================================================
-  # [Part 2] 블록 디바이스 파괴 시도 탐지 (Syscall: sys_openat)
+  # [Part 2-1] 블록 디바이스 파괴 시도 탐지 (Syscall: sys_openat)
   # 파일 시스템을 거치지 않고 디스크 장치에 직접 쓰기를 시도하는 행위를 탐지한다.
   # =========================================================
   - call: "sys_openat"
@@ -54,6 +54,30 @@ spec:
         - "/dev/vd"   # Virtual Disk
         - "/dev/nvme" # NVMe Disk
         - "/dev/dm-"  # Device Mapper
+        - "/mnt/"
+      matchActions:
+      - action: Post
+
+  # =========================================================
+  # [Part 2-2] 블록 디바이스 파괴 시도 탐지 (Syscall: sys_open)
+  # 구형 바이너리나 특정 구현체(BusyBox 등)에서 사용하는 open 콜을 탐지한다.
+  # sys_open은 파일 경로가 0번 인자에 위치한다.
+  # =========================================================
+  - call: "sys_open"
+    syscall: true
+    args:
+    - index: 0  
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0 
+        operator: "Prefix"
+        values:
+        - "/dev/sd"   # SCSI/SATA Disk
+        - "/dev/vd"   # Virtual Disk
+        - "/dev/nvme" # NVMe Disk
+        - "/dev/dm-"  # Device Mapper
+        - "/mnt/"
       matchActions:
       - action: Post
 
