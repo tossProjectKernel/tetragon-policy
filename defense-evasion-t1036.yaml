@@ -1,0 +1,51 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: defense-evasion-t1036
+spec:
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0 # 실행된 바이너리의 전체 경로
+      type: "string"
+    selectors:
+    # 1. 파일 확장자 위장 탐지 (T1036.008)
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - ".jpg"
+        - ".jpeg"
+        - ".png"
+        - ".gif"
+        - ".pdf"
+        - ".txt"
+        - ".log"
+        - ".tmp"
+      matchActions:
+      - action: Post
+
+    # 2. 시스템 프로세스 이름 위장 탐지 (T1036.005)
+    # kworker_ds 처럼 뒤에 이름이 붙는 경우를 위해 Prefix와 Postfix를 전략적으로 사용
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "/kworker"
+        - "/systemd"
+        - "/kubelet"
+        - "kworker" # 경로 없이 실행될 경우 대비
+      matchActions:
+      - action: Post
+
+    # 3. 의심스러운 경로에서의 실행 (T1036.005)
+    - matchArgs:
+      - index: 0
+        operator: "Prefix"
+        values:
+        - "/tmp/"
+        - "/var/tmp/"
+        - "/dev/shm/"
+      matchActions:
+      - action: Post
