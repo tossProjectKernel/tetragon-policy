@@ -1,12 +1,12 @@
 apiVersion: cilium.io/v1alpha1
-kind: TracingPolicyNamespaced
+kind: TracingPolicy
 metadata:
   name: "initial-access-t1133"
-  namespace: "public-service"
 spec:
   podSelector:
-    matchLabels:
-      app: "web"
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
   kprobes:
   # =========================================================================================
   # 1. 비정상 인바운드 연결 탐지 (T1133 진입점 확보)
@@ -63,3 +63,59 @@ spec:
     - matchArgs: [{index: 0, operator: "Postfix", values: ["/netcat"]}]
     - matchArgs: [{index: 0, operator: "Postfix", values: ["/nc"]}]
     - matchArgs: [{index: 0, operator: "Postfix", values: ["/socat"]}]
+
+  # =========================================================================================
+  # 4. reverse shell (OutBound 트래픽)
+  # 접속 후 공격자가 내부에서 리버스쉘을 여는 행위를 감시
+  # =========================================================================================
+  - call: "sk_alloc"
+    syscall: false
+    return: true
+    args:
+    - index: 1
+      type: "int"
+    - index: 4
+      type: "int"
+    returnArg: {index: 0, type: "sock"}
+    returnArgAction: "TrackSock"
+
+  - call: "tcp_v4_connect"
+    syscall: false
+    args:
+    - index: 0
+      type: "sock"
+    - index: 1
+      type: "sockaddr"
+    data:
+    - index: 0
+      type: "string"
+      source: "current_task"
+      resolve: "comm"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "DPort"
+        values: ["53"]
+    - matchData:
+      - index: 0
+        operator: "Equal"
+        values: ["sh"]
+      - index: 0
+        operator: "Equal"
+        values: ["bash"]
+      - index: 0
+        operator: "Equal"
+        values: ["nc"]
+      - index: 0
+        operator: "Equal"
+        values: ["netcat"]
+      - index: 0
+        operator: "Equal"
+        values: ["socat"]
+    - matchData:
+      - index: 0
+        operator: "Equal"
+        values: ["python"]
+      - index: 0
+        operator: "Equal"
+        values: ["python3"]

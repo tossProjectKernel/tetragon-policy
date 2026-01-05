@@ -3,7 +3,6 @@ kind: TracingPolicy
 metadata:
   name: persistence-t1098
 spec:
-  # [수정] 모든 네임스페이스의 파드를 명시적으로 감시 대상으로 지정
   podSelector:
     matchExpressions:
     - key: "k8s:io.kubernetes.pod.namespace"
