@@ -1,0 +1,72 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: privilege-escalation-t1611
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+
+  kprobes:
+  # 1. 탈출용 시스템 콜 남용 감시 (MITRE AN0613 반영)
+  - call: "sys_unshare"  # 네임스페이스 분리 시도
+    syscall: true
+    selectors:
+    - matchPIDs:
+      - operator: "NotIn"
+        values: [1, 1000]
+      matchActions:
+      - action: Post
+
+  - call: "sys_keyctl"   # 커널 키링 접근
+    syscall: true
+    selectors:
+    - matchActions:
+      - action: Post
+
+  - call: "sys_mount"    # 호스트 파일시스템 마운트 시도
+    syscall: true
+    selectors:
+    - matchActions:
+      - action: Post
+
+  # 2. 호스트 장악용 관리 도구 및 명령어 실행 감시 (AN0612)
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix" # 바이너리 경로의 끝부분 매칭
+        values:
+        - "/nsenter"   # 호스트 네임스페이스 진입
+        - "/docker"    # 관리 명령 실행
+        - "/crictl"    # 런타임 제어
+        - "/python3"   # 파이썬 공격 스크립트 실행 포착
+        - "/curl"      # 외부 파일 반입 감시
+        - "/chmod"     # 파일 변조 감시
+        - "/hello.sh"  # 실행된 스크립트 자체 감시
+      matchActions:
+      - action: Post
+
+  # 3. 우회 경로를 포함한 민감 자원 접근 감시 (Postfix 연산자 활용)
+  - call: "sys_openat"
+    syscall: true
+    args:
+    - index: 1 # 파일/소켓 경로
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Postfix" # 경로가 무엇으로 시작하든 끝부분이 일치하면 탐지
+        values:
+        - "docker.sock"      # 관리 소켓 접근
+        - "containerd.sock"
+        - "etc/crontab"      # 호스트 크론탭 수정 (어디에 마운트되든 탐지 가능)
+        - "authorized_keys"  # SSH 자격 증명 주입 시도 포착
+        - "core_pattern"     # 커널 핸들러 변조
+      matchActions:
+      - action: Post
