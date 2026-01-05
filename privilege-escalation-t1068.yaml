@@ -1,0 +1,51 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: privilege-escalation-t1068
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+  kprobes:
+  # 1. [정찰] 권한 조회 행위 기록
+  - call: "sys_capget"
+    syscall: true
+    selectors: [{matchActions: [{action: Post}]}]
+
+  # 2. [변경] 권한 강제 설정 행위 기록
+  - call: "sys_capset"
+    syscall: true
+    selectors: [{matchActions: [{action: Post}]}]
+
+  # 3. [최적화] prctl 옵션 필터링 (Equal 연산자로 수정)
+  # In 연산자 대신 지원 가능한 Equal을 각각 정의하여 노이즈를 해결합니다.
+  - call: "sys_prctl"
+    syscall: true
+    args: [{index: 0, type: "int"}]
+    selectors:
+    - matchArgs: [{index: 0, operator: "Equal", values: ["4"]}] # PR_SET_DUMPABLE
+      matchActions: [{action: Post}]
+    - matchArgs: [{index: 0, operator: "Equal", values: ["8"]}] # PR_SET_KEEPCAPS
+      matchActions: [{action: Post}]
+    - matchArgs: [{index: 0, operator: "Equal", values: ["35"]}] # PR_SET_NO_NEW_PRIVS
+      matchActions: [{action: Post}]
+
+  # 4. [권한] 사용자 권한(UID) 조작 행위 기록
+  - call: "sys_setresuid"
+    syscall: true
+    selectors: [{matchActions: [{action: Post}]}]
+
+  # 5. [정보] 커널 정보 및 파일 접근 기록
+  - call: "sys_uname"
+    syscall: true
+    selectors: [{matchActions: [{action: Post}]}]
+  - call: "sys_openat"
+    syscall: true
+    args: [{index: 1, type: "string"}]
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Postfix"
+        values: ["kallsyms", "version", "exploit"]
+      matchActions: [{action: Post}]
