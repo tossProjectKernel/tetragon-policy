@@ -1,0 +1,27 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: privilege-escalation-t1078
+spec:
+  # podSelector를 제거하여 모든 네임스페이스의 이벤트를 무조건 잡도록 합니다.
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "curl"
+        - "/usr/bin/curl"
+        - "/usr/local/sbin/curl" # 로그 기반 경로
+        - "python3"
+        - "/usr/bin/python3"
+        - "cat"
+        - "/bin/cat"
+        - "ls"
+      matchActions:
+      - action: Post
