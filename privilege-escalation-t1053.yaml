@@ -1,0 +1,52 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: privilege-escalation-t1053
+spec:
+  podSelector:
+    matchExpressions:
+    - key: "k8s:io.kubernetes.pod.namespace"
+      operator: "Exists"
+  kprobes:
+  # 1. 스케줄링 파일 시스템 변조 감시
+  - call: "sys_openat"
+    syscall: true
+    args: [{index: 1, type: "string"}]
+    selectors:
+    - matchArgs:
+      - index: 1
+        operator: "Postfix"
+        values: ["/etc/crontab"]
+      matchActions: [{action: Post}]
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values: ["/etc/cron", "/var/spool/cron"]
+      matchActions: [{action: Post}]
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        values: ["/etc/systemd/system/"]
+      matchActions: [{action: Post}]
+
+  # 2. 예약 작업 도구 및 리버스 쉘 실행 감시
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0 # Binary Path
+      type: "string"
+    - index: 1 # Argument Array (argv)
+      type: "string"
+    selectors:
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["/crontab", "/at", "/systemctl", "/nc", "/ncat"]
+      matchActions: [{action: Post}]
+    # [수정] Contains 대신 Prefix 사용 및 인자 탐지 로직 개선
+    - matchArgs:
+      - index: 1
+        operator: "Prefix"
+        # nc의 -e 옵션이나 쉘의 -c 옵션 뒤에 오는 공격 구문을 탐지
+        values: ["-e", "/dev/tcp", "while"]
+      matchActions: [{action: Post}]
