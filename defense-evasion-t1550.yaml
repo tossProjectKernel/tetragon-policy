@@ -1,0 +1,59 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: defense-evasion-t1550
+spec:
+  # podSelector를 제거하여 모든 네임스페이스 및 호스트에서의 인증 정보 오용을 감시합니다.
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0 # 실행된 바이너리
+      type: "string"
+    - index: 1 # 인자 1
+      type: "string"
+    - index: 2 # 인자 2
+      type: "string"
+    - index: 3 # 인자 3
+      type: "string"
+    selectors:
+    # 1. Kubernetes Access Token 직접 주입 감지 (T1550.001)
+    # kubectl 실행 시 --token 플래그를 통해 외부에서 탈취한 토큰을 강제로 사용하는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["kubectl"]
+      - index: 1
+        operator: "Equal"
+        values: ["--token"]
+      matchActions:
+      - action: Post
+
+    # 2. 웹 세션 쿠키 및 권한 헤더 사용 감지 (T1550.004)
+    # curl/wget 등을 이용해 탈취한 세션 쿠키나 Authorization 헤더로 API 인증을 시도하는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["curl", "wget"]
+      - index: 1
+        operator: "Equal"
+        values: ["-H", "--header", "-b", "--cookie"]
+      matchActions:
+      - action: Post
+
+    # 3. Pass the Hash/Ticket 도구 실행 감지 (T1550.002, T1550.003)
+    # Impacket 류의 도구(psexec, wmiexec 등)를 통해 해시나 티켓으로 원격 시스템 제어를 시도하는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["python", "python3"]
+      - index: 1
+        operator: "Postfix"
+        values:
+        - "psexec.py"
+        - "wmiexec.py"
+        - "smbexec.py"
+        - "atexec.py"
+        - "secretsdump.py"
+      matchActions:
+      - action: Post
