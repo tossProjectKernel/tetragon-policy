@@ -1,0 +1,57 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: defense-evasion-t1078
+spec:
+  # podSelector를 제거하여 모든 네임스페이스 및 호스트에서 발생하는 유효 계정 오남용을 감시합니다.
+  kprobes:
+  - call: "sys_execve"
+    syscall: true
+    args:
+    - index: 0 # 실행된 바이너리 경로
+      type: "string"
+    - index: 1 # 첫 번째 인자 (Arguments)
+      type: "string"
+    selectors:
+    # 1. 서비스 계정의 비정상적인 대화형 쉘 실행 감지 (T1078)
+    # 일반적인 애플리케이션 프로세스가 쉘을 띄우는 행위는 계정 탈취의 강력한 징후입니다.
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "/bin/bash"
+        - "/bin/sh"
+        - "/bin/dash"
+        - "/bin/zsh"
+      matchActions:
+      - action: Post
+
+    # 2. 계정 전환 및 로컬 권한 상승 시도 감지 (T1078.003)
+    # 로컬 계정 권한을 획득한 후 sudo 등을 통해 관리자 권한을 얻으려는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values:
+        - "sudo"
+        - "su"
+        - "doas"
+      matchActions:
+      - action: Post
+
+    # 3. 클러스터 관리 도구 오남용 감지 (T1078.004)
+    # 파드 내 기본 서비스 계정을 이용해 클러스터 자원을 조작하려는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["kubectl", "oc"]
+      matchActions:
+      - action: Post
+
+    # 4. 원격 서비스 및 내부망 이동 시도 감지 (T1078)
+    # 유효 계정으로 SSH를 실행하여 다른 노드나 외부로 확산을 시도하는 행위 탐지
+    - matchArgs:
+      - index: 0
+        operator: "Postfix"
+        values: ["ssh", "scp"]
+      matchActions:
+      - action: Post
