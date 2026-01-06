@@ -48,7 +48,7 @@ spec:
         - "/python3"   # 파이썬 공격 스크립트 실행 포착
         - "/curl"      # 외부 파일 반입 감시
         - "/chmod"     # 파일 변조 감시
-        - "/hello.sh"  # 실행된 스크립트 자체 감시
+        - ".sh"  # 실행된 스크립트 자체 감시
       matchActions:
       - action: Post
 
