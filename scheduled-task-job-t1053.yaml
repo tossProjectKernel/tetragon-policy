@@ -1,0 +1,143 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "scheduled-task-job-t1053"
+spec:
+  kprobes:
+    ###############################################################
+    # 1. 파일 수정 탐지
+    ###############################################################
+    - call: "vfs_write"
+      syscall: false
+      data:
+        - index: 0
+          type: "string"
+          source: "current_task"
+          resolve: "comm"
+      args:
+        - index: 0
+          type: "file"
+        - index: 1
+          type: "char_buf"
+          sizeArgIndex: 2
+      selectors:
+        - matchArgs:
+          - index: 0
+            operator: "Prefix"
+            values: 
+              - "/etc/cron"
+              - "/var/spool/cron"
+              - "/etc/systemd/system/"
+
+    - call: "sys_openat"
+      syscall: true
+      args:
+        - index: 1
+          type: "string"
+        - index: 2
+          type: "int"
+      selectors:
+        - matchArgs:
+          - index: 1
+            operator: "Prefix"
+            values: ["/etc/cron", "/var/spool/cron", "/etc/systemd/system/"]
+          - index: 2
+            operator: "Mask"
+            values: ["0x643"]
+
+    - call: "sys_unlinkat"
+      syscall: true
+      args:
+        - index: 1
+          type: "string"
+      selectors:
+        - matchArgs:
+          - index: 1
+            operator: "Prefix"
+            values:
+              - "/etc/cron"
+              - "/var/spool/cron"
+              - "/etc/systemd/system/"
+    
+    - call: "sys_renameat2"
+      syscall: true
+      args:
+        - index: 1
+          type: "string"
+        - index: 3
+          type: "string"
+      selectors:
+        - matchArgs:
+          - index: 3
+            operator: "Prefix"
+            values:
+              - "/etc/cron"
+              - "/var/spool/cron"
+              - "/etc/systemd/system/"
+
+    ###############################################################
+    # 2. 프로세스 실행 행위 탐지 (경로 우회 방지 및 kubectl 추가)
+    ###############################################################
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+        - index: 1
+          type: "char_buf"
+      selectors:
+        - matchArgs:
+          - index: 0
+            operator: "Postfix"
+            values: 
+              - "/crontab"
+              - "/at"
+              - "/systemctl"
+              - "/kubectl"
+        - matchArgs:
+          - index: 0
+            operator: "Postfix"
+            values: ["/systemctl"]
+          - index: 1
+            operator: "Equal"
+            values: ["enable", "start", "restart", "stop", "disable"]
+        - matchArgs:
+          - index: 0
+            operator: "Postfix"
+            values: ["/kubectl"]
+          - index: 1
+            operator: "Equal"
+            values: ["create", "apply", "patch", "edit", "exec", "run"]
+
+    ###############################################################
+    # 3. 소켓 추적 및 연결 탐지 (sk_alloc & tcp_connect)
+    ###############################################################
+    - call: "sk_alloc"
+      syscall: false
+      return: true
+      args: [{index: 1, type: "int"}]
+      returnArg: {index: 0, type: "sock"}
+      returnArgAction: "TrackSock"
+
+    - call: "tcp_connect"
+      syscall: false
+      data:
+        - index: 0
+          type: "string"
+          source: "current_task"
+          resolve: "comm"
+      args: [{index: 0, type: "sock"}]
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "DPort"
+              values: ["6443"]
+          matchData:
+            - index: 0
+              operator: "NotEqual"
+              values: 
+                - "kube-apiserver"
+                - "kube-proxy"
+                - "cilium-agent"
+                - "coredns"
+                - "fluentd"

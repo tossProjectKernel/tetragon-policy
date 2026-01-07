@@ -1,0 +1,87 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: "create-or-modify-system-process-t1543"
+spec:
+  kprobes:
+    ###############################################################
+    # 1. Common
+    # systemd 유닛 파일 수정/생성 탐지
+    ###############################################################
+    - call: "security_file_open"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Postfix"
+              values: [".service"]
+        - matchArgs:
+            - index: 0
+              operator: "Prefix"
+              values: ["/etc/init.d/"]
+    
+    - call: "vfs_write"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+        - index: 1
+          type: "char_buf"
+          sizeArgIndex: 2
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Postfix"
+              values: [".service"]
+        - matchArgs:
+            - index: 0
+              operator: "Prefix"
+              values: ["/etc/init.d/"]
+
+    ###############################################################
+    # 1. Common
+    # 비 root 사용자 권한 변경 및 서비스 제어 명령 실행 탐지
+    ###############################################################
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+        - indeKx: 1
+          type: "char_buf"
+      selectors:
+        - matchArgs:
+            - index: 0
+              operator: "Postfix"
+              values:
+                - "/systemctl"
+                - "/chmod"
+          # matchPIDs:
+          #   - operator: "NotIn"
+          #     followForks: true
+          #     isNamespacePID: true
+          #     values: [0]
+
+    - call: "sys_chmod"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+        - index: 1
+          type: "int"
+      selectors:
+        - matchArgs:
+          - index: 0
+            operator: "Postfix"
+            values: [".service"]
+          - index: 1
+            operator: "Equal"
+            values: ["755", "777"] 
+          matchPIDs:
+            - operator: "NotIn"
+              followForks: true
+              isNamespacePID: true
+              values: [0]
