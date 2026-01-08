@@ -43,27 +43,6 @@ spec:
     ####################################################################
 
     ####################################################################
-    # Execution T1053
-    - call: "tcp_connect"
-      syscall: false
-      data:
-        - index: 0
-          type: "string"
-          source: "current_task"
-          resolve: "comm"
-      args: [{index: 0, type: "sock"}]
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "DPort"
-            values: ["6443"]
-          matchData:
-            - index: 0
-              operator: "NotEqual"
-              values: ["kube-apiserver", "kube-proxy"]
-    ####################################################################
-
-    ####################################################################
     # Persistence T1525
     - call: "tcp_connect"
       syscall: false
@@ -91,50 +70,6 @@ spec:
     ####################################################################
 
     ####################################################################
-    # Credential Access T1552, T1528
-    - call: "tcp_connect"
-      syscall: true
-      args:
-        - index: 0
-          type: "sockaddr"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "DAddr"
-            values: ["169.254.169.254"]
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Discover T1613
-    - call: "tcp_connect"
-      syscall: false
-      args:
-        - index: 0
-          type: "sock"
-      selectors:
-        # [조건 A] Kubelet API 비정상 접근 탐지
-        - matchArgs:
-          - index: 0
-            operator: "DPort"
-            values: ["10250"] # Kubelet Port
-          matchActions:
-            - action: Post
-
-    # [조건 B] 내부망 스캐닝 탐지 (Private IP)
-        - matchArgs:
-          - index: 0
-            operator: "DAddr"
-            values:
-              - "10.0.0.0/8"
-              - "172.16.0.0/12"
-              - "192.168.0.0/16"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
     # Discover T1046
     - call: "tcp_connect"
       syscall: false
@@ -142,35 +77,29 @@ spec:
         - index: 0
           type: "sock"
       selectors:
-        # [조건 A] 주요 서비스 포트 찌르기
         - matchArgs:
           - index: 0
             operator: "DPort"
             values: 
-              - "22"    # SSH
-              - "3306"  # MySQL
-              - "5432"  # PostgreSQL
-              - "6379"  # Redis
-              - "80"    # HTTP (스캔 확인용)
-              - "443"   # HTTPS (스캔 확인용)
-              - "6443"  # K8s API (스캔 확인용)
-              - "10250" # Kubelet (스캔 확인용)
+              - "22"
+              - "2222"
+              - "3306"
+              - "5432"
+              - "6379"
+              - "80"
+              - "443"
+              - "6443"
+              - "10250"
           matchActions:
             - action: Post
-
-        # [조건 B] 내부망 대역 전체 스캔
         - matchArgs:
           - index: 0
             operator: "DAddr"
             values:
-              - "10.0.0.0/8"     # 사용자 환경 대역 포함
+              - "10.0.0.0/8"
               - "172.16.0.0/12"
               - "192.168.0.0/16"
-            # [필터링] DNS(53) 등 너무 빈번한 정상 트래픽은 제외 (Tetragon 버전에 따라 지원 시 사용)
-            # - index: 0
-            #   operator: "DPort"
-            #   values: ["53"]
-            #   operator: "NotEqual"
+              - "10.96.0.1"  # [중요] kubectl get svc kubernetes IP 입력
           matchActions:
             - action: Post
     ####################################################################
@@ -192,94 +121,6 @@ spec:
               - "/usr/bin/chisel"
               - "/bin/chisel"
               - "/chisel"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1498
-    - call: "tcp_connect"
-      syscall: false
-      args:
-        - index: 0
-          type: "sock"
-      selectors:
-        - matchArgs:      
-          - index: 0
-            operator: "DAddr"
-            values: ["10.96.0.1"] # [중요] kubectl get svc kubernetes IP 입력
-          - index: 0
-            operator: "DPort"
-            values: ["443"]       # HTTPS 포트
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1499
-    - call: "tcp_connect"
-      syscall: false
-      args:
-        - index: 0
-          type: "sock"
-      selectors:
-        - matchBinaries:
-          - operator: "In"
-            values:
-              - "/usr/bin/curl"
-              - "/bin/curl"
-              - "/usr/bin/wget"
-              - "/bin/wget"
-          matchArgs:      
-            - index: 0
-              operator: "DAddr"
-              values: ["10.96.0.1"] # K8s API Server IP
-            - index: 0
-              operator: "DPort"
-              values: ["443"]
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Use Alternate Authentication Material T1550
-    - call: "tcp_connect"
-      syscall: false
-      args:
-        - index: 0
-          type: "sock"
-      selectors:
-        # [조건 A] SSH 연결 시도 (22번 포트)
-        # 바이너리 상관없이 SSH 접속 시도는 모두 탐지한다.
-        - matchArgs:
-          - index: 0
-            operator: "DPort"
-            values: ["22", "2222"]
-          matchActions:
-            - action: Post
-
-        # [조건 B] 위험 도구를 이용한 내부망/API 접근
-        # 일반 앱(Java, Node 등)의 통신은 무시하고, 
-        # 오직 공격 도구(curl, wget, nc)가 내부망이나 API 서버로 향할 때만 탐지한다.
-        # -> 이렇게 하면 443 포트나 DNS 노이즈를 획기적으로 줄일 수 있다.
-        - matchBinaries:
-          - operator: "In"
-            values:
-              - "/usr/bin/curl"
-              - "/bin/curl"
-              - "/usr/bin/wget"
-              - "/bin/wget"
-              - "/usr/bin/nc"
-              - "/bin/nc"
-              - "/usr/bin/python3" # 파이썬 스크립트 이용 공격 포함
-              - "/usr/bin/python"
-          matchArgs:
-            - index: 0
-              operator: "DAddr"
-              values:
-                - "10.0.0.0/8"     # 내부망 대역 (환경에 맞게 조정)
-                - "172.16.0.0/12"
-                - "192.168.0.0/16"
           matchActions:
             - action: Post
     ####################################################################
