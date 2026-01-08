@@ -56,102 +56,9 @@ spec:
 
     ####################################################################
     # Discovery T1069
-    - call: "security_file_open"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values:
-            # [로컬 그룹 및 권한 파일 (T1069 핵심)]
-            # "/etc/group"을 읽어 그룹 목록을 확인하거나, "/etc/sudoers"를 읽어
-            # sudo 권한 여부를 확인하려는 시도를 탐지한다.
-              - "/etc/group"
-              - "/etc/passwd"
-              - "/etc/sudoers"
-        
-            # [API 접근용 자격 증명]
-            # RBAC 정보를 API 서버에 물어보려면 토큰이 필수적이다.
-            # 이 파일을 읽는 순간을 포착하여 API 권한 조회 시도를 탐지한다.
-              - "/run/secrets/kubernetes.io/serviceaccount"
-              - "/var/run/secrets/kubernetes.io/serviceaccount"
-        
-            # [관리자 설정 파일]
-            # 탈취한 Kubeconfig나 노드 인증서를 이용해 권한을 확인하려는 시도를 탐지한다.
-              - "/root/.kube/config"
-              - "/etc/kubernetes/pki"
-              - "/var/lib/kubelet/pki"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
     # Discovery T1613
-    - call: "security_file_open"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values: 
-            # [서비스 계정 토큰 탈취 탐지]
-            # "TOKEN=$(cat .../token)" 또는 Python "open(.../token)" 실행 시 탐지한다.
-            # API 서버와 통신하기 위해 필수적으로 거쳐야 하는 단계이다.
-              - "/run/secrets/kubernetes.io/serviceaccount"
-              - "/var/run/secrets/kubernetes.io/serviceaccount"
-        
-            # [Kubelet 및 노드 설정 파일 탐지]
-            # 호스트 경로 마운트 공격 등을 통해 노드 설정을 읽으려는 시도를 탐지한다.
-              - "/etc/shadow"           # 리눅스 패스워드 파일
-              - "/etc/kubernetes/pki"   # 쿠버네티스 인증서 키
-              - "/var/lib/kubelet/pki"  # 큐블렛 인증서
-              - "/root/.kube/config"    
-              - "/home/root/.kube/config"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
     # Impact T1498
-    - call: "security_file_open"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values:
-              - "/run/secrets/kubernetes.io/serviceaccount"
-              - "/var/run/secrets/kubernetes.io/serviceaccount"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
     # Impact T1499
-    - call: "security_file_open"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values: ["/dev/shm"]
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
     # Use Alternate Authentication Material T1550
     - call: "security_file_open"
       syscall: false
@@ -159,23 +66,24 @@ spec:
         - index: 0
           type: "file"
       selectors:
-        # [조건 A] K8s 토큰 및 SSH 키 접근 (Prefix)
-        # 이 리스트에 포함된 경로로 시작하는 파일 접근을 탐지한다.
         - matchArgs:
           - index: 0
             operator: "Prefix"
-            values: 
+            values:
+              - "/etc/group"
+              - "/etc/passwd"
+              - "/etc/sudoers"
               - "/run/secrets/kubernetes.io/serviceaccount"
               - "/var/run/secrets/kubernetes.io/serviceaccount"
+              - "/root/.kube/config"
+              - "/home/root/.kube/config"
+              - "/etc/kubernetes/pki"
+              - "/var/lib/kubelet/pki"
+              - "/dev/shm
               - "/root/.ssh"
               - "/home/root/.ssh"
               - "/etc/ssh"
               - "/id_rsa"
-          matchActions:
-            - action: Post
-    
-        # [조건 B] 프로세스 환경변수 파일 접근 (Postfix)
-        # /proc 우회 접근을 탐지한다. (별도 matchArgs로 분리하여 OR 조건 적용)
         - matchArgs:
           - index: 0
             operator: "Postfix" 
