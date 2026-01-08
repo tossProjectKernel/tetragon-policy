@@ -10,56 +10,6 @@ spec:
   kprobes:
     ####################################################################
     # security_file_open (LSM)
-    # 파일 객체 생성 후 file permission 확인
-    ####################################################################
-
-    ####################################################################
-    # Initial Access T1078
-    - call: "security_file_open"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-      selectors:
-        # SA 토큰 접근 감시 (Postfix 사용)
-        - matchArgs:
-            - index: 0
-              operator: "Postfix"
-              values:
-                - "/var/run/secrets/kubernetes.io/serviceaccount/token"
-        # 시스템 계정 파일 접근 감시 (Equal 사용)
-        - matchArgs:
-            - index: 0
-              operator: "Equal"
-              values:
-                - "/etc/shadow"
-                - "/etc/passwd"
-    ####################################################################
-
-    ####################################################################
-    # Create Or Modify System Process T1543
-    - call: "security_file_open"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-      selectors:
-        - matchArgs:
-            - index: 0
-              operator: "Postfix"
-              values: [".service"]
-        - matchArgs:
-            - index: 0
-              operator: "Prefix"
-              values: ["/etc/init.d/"]
-    ####################################################################
-
-    ####################################################################
-    # Discovery T1069
-    # Discovery T1613
-    # Impact T1498
-    # Impact T1499
-    # Use Alternate Authentication Material T1550
     - call: "security_file_open"
       syscall: false
       args:
@@ -68,8 +18,19 @@ spec:
       selectors:
         - matchArgs:
           - index: 0
+            operator: "Postfix"
+            values:
+              - "/var/run/secrets/kubernetes.io/serviceaccount/token"
+              - ".service"
+              - "/environ"
+          matchActions:
+            - action: Post
+
+        - matchArgs:
+          - index: 0
             operator: "Prefix"
             values:
+              - "/etc/init.d"
               - "/etc/group"
               - "/etc/passwd"
               - "/etc/sudoers"
@@ -79,410 +40,128 @@ spec:
               - "/home/root/.kube/config"
               - "/etc/kubernetes/pki"
               - "/var/lib/kubelet/pki"
-              - "/dev/shm
+              - "/dev/shm"
               - "/root/.ssh"
               - "/home/root/.ssh"
               - "/etc/ssh"
               - "/id_rsa"
+          matchActions:
+            - action: Post
+
         - matchArgs:
           - index: 0
-            operator: "Postfix" 
+            operator: "Equal"
             values:
-              - "/environ"
+              - "/etc/shadow"
+              - "/etc/passwd"
           matchActions:
             - action: Post
     ####################################################################
 
-    ####################################################################
-    # sys_openat (System Call)
-    # 파일 오픈 로직 Entry Point
-    # !!! do_sys_openat2으로 변경 예정 !!!
-    ####################################################################
+
 
     ####################################################################
-    # Execution T1610
-    - call: "sys_openat"
-      syscall: true
+    # do_sys_openat2
+    - call: "do_sys_openat2"
+      syscall: false
       args:
         - index: 1
           type: "string"
+        - index: 2
+          type: "uint64"
       selectors:
+        - matchArgs:
+          - index: 1
+            operator: "Prefix"
+            values:
+              - "/var/run/secrets/kubernetes.io/serviceaccount/"
+              - "/dev/sd"
+              - "/dev/vd"
+              - "/dev/nvme"
+              - "/dev/dm-"
+              - "/mnt/"
+              - "/sys/devices/system/cpu"
+              - "/sys/bus/cpu/devices"
+              - "/proc/cpuinfo"
+              - "/sys/kernel/mm/hugepages"
+              - "/proc/sys/vm/nr_hugepages"
+              - "/dev/cpu"
+              - "/dev/zero"
+              - "/dev/urandom"
+              - "/dev/random"
+          matchActions:
+            - action: Post
+
+        - matchArgs:
+          - index: 1
+            operator: "Prefix"
+            values:
+              - "/etc/cron"
+              - "/var/spool/cron"
+              - "/etc/systemd/system/"
+          - index: 2
+            operator: "Mask"
+            values: ["0x643"]
+          matchActions:
+            - action: Post
+
+        - matchArgs:
+          - index: 1
+            operator: "Prefix"
+            values:
+              - "/etc/"
+              - "/usr/bin/"
+              - "/bin/"
+              - "/sbin/"
+              - "/usr/lib"
+          - index: 2
+            operator: "Mask"
+            values: ["0x3"]
+          matchActions:
+            - action: Post
+
         - matchArgs:
           - index: 1
             operator: "Postfix"
             values: 
               - "/docker.sock"
               - "containerd.sock"
-    ####################################################################
-
-    ####################################################################
-    # Scheduled Task Job
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-        - index: 2
-          type: "int"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values: ["/etc/cron", "/var/spool/cron", "/etc/systemd/system/"]
-          - index: 2
-            operator: "Mask"
-            values: ["0x643"]
-    ####################################################################
-
-    ####################################################################
-    # Persistence T1525
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1 # filename
-          type: "string"
-        - index: 2 # flags (O_WRONLY=1, O_RDWR=2)
-          type: "int"
-      selectors:
-      # 그룹 A: 중요 시스템 경로 감시 (최대 4개 경로 준수)
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values: ["/etc/", "/usr/bin/", "/bin/", "/sbin/"]
-          - index: 2
-            operator: "Mask"
-            values: ["3"] # O_WRONLY(1) 또는 O_RDWR(2) 비트가 포함된 모든 경우 탐지
-
-    # 그룹 B: 라이브러리 경로 감시
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values: ["/usr/lib/"]
-          - index: 2
-            operator: "Mask"
-            values: ["3"]
-
-    # 그룹 C: 특정 확장자 쓰기 감시 (최대 4개 확장자 준수)
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: [".so", ".py", ".sh", ".php"]
-          - index: 2
-            operator: "Mask"
-            values: ["3"] # 위 확장자 파일에 쓰기 의도가 있는 경우 모두 탐지
-    ####################################################################
-
-    ####################################################################
-    # Credential Access T1552
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1 # 파일 경로
-          type: "string"
-      selectors:
-        # (1) 개인키 파일 접근 감시 (T1552.004)
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: 
               - "id_rsa"
               - "id_ecdsa"
               - "id_ed25519"
               - ".pem"
               - ".key"
               - ".ppk"
-          matchActions:
-            - action: Post
-
-        # (2) 클라우드/앱 자격 증명 설정 파일 접근 감시 (T1552.001)
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: 
-              - ".aws/credentials"
-              - ".aws/config"
-              - ".azure/accessTokens.json"
-              - "gcloud/credentials.db"
               - ".kube/config"
-              - ".netrc"
-          matchActions:
-            - action: Post
-
-        # (3) 쉘 히스토리 파일 접근 감시 (T1552.003)
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: 
+              - .netrc
               - ".bash_history"
               - ".zsh_history"
               - ".sh_history"
+              - "kallsyms"
           matchActions:
             - action: Post
 
-        # (4) 시스템 중요 파일 접근 감시 (T1552.001)
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values: ["/etc/shadow"]
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Credential Access T1552
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1 # 파일 경로
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-              - "/var/run/secrets/kubernetes.io/serviceaccount/token"
-              - "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Credential Access T1552
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
         - matchArgs:
           - index: 1
             operator: "Postfix"
             values:
-              - "/.aws/credentials"
-              - "/.aws/config"
-              - "/.azure/accessTokens.json"
-              - "/.kube/config"
-              - "/gcloud/credentials.db"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Privilege Escalation T1611
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1 # 파일/소켓 경로
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Postfix" # 경로가 무엇으로 시작하든 끝부분이 일치하면 탐지
-            values:
-              - "docker.sock"      # 관리 소켓 접근
-              - "containerd.sock"
-              - "etc/crontab"      # 호스트 크론탭 수정 (어디에 마운트되든 탐지 가능)
-              - "authorized_keys"  # SSH 자격 증명 주입 시도 포착
-              - "core_pattern"     # 커널 핸들러 변조
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Privilege Escalation T1098
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1 # 파일 경로
-          type: "string"
-        - index: 2 # 파일 오픈 플래그
-          type: "int"
-      selectors:
-        # (A) 로컬 계정 파일 수정 감시
-        - matchArgs:
-          - index: 1
-            operator: "Equal"
-            values: ["/etc/shadow", "/etc/passwd"]
+              - ".so"
+              - ".py"
+              - ".sh"
+              - ".php"
+              - "core_pattern"
+              - "authorized_keys"
           - index: 2
             operator: "Mask"
-            values: ["0x1", "0x2"]
-          matchPIDs:
-            - operator: "NotIn"
-              values: [1000]
-          matchActions:
-            - action: Post
-
-    # (B) K8s 서비스 계정 토큰 접근 감시
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values: ["/var/run/secrets/kubernetes.io/serviceaccount/token"]
-          matchPIDs:
-            - operator: "NotIn"
-              values: [1000]
-          matchActions:
-            - action: Post
-
-    # (C) 호스트 SSH 인증 키 주입 감시 (Container Escape 탐지)
-    # 마운트 경로에 상관없이 authorized_keys 파일에 쓰기를 시도하면 탐지합니다.
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: ["/.ssh/authorized_keys"]
-          - index: 2
-            operator: "Mask"
-            values: ["0x1", "0x2", "0100"] # 쓰기(1), 읽기쓰기(2), 생성(O_CREAT/0100)
-          matchPIDs:
-            - operator: "NotIn"
-              values: [1000]
+            values: ["0x3"]
           matchActions:
             - action: Post
     ####################################################################
 
-    ####################################################################
-    # Privilege Escalation T1068
-    - call: "sys_openat"
-      syscall: true
-      args: [{index: 1, type: "string"}]
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: ["kallsyms", "version", "exploit"]
-          matchActions: [{action: Post}]
-    ####################################################################
+
 
     ####################################################################
-    # Impact T1485
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-              - "/dev/sd"   # SCSI/SATA Disk
-              - "/dev/vd"   # Virtual Disk
-              - "/dev/nvme" # NVMe Disk
-              - "/dev/dm-"  # Device Mapper
-              - "/mnt/"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1496
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-            # [채굴기 특징] CPU 코어 개수 및 L2/L3 캐시 정보 확인
-              - "/sys/devices/system/cpu"
-              - "/sys/bus/cpu/devices"
-              - "/proc/cpuinfo"
-            # [성능 최적화] HugePages 및 MSR 레지스터 확인
-              - "/sys/kernel/mm/hugepages"
-              - "/proc/sys/vm/nr_hugepages"
-              - "/dev/cpu"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1499
-    - call: "sys_openat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-              - "/dev/zero"
-              - "/dev/urandom"
-              - "/dev/random"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # sys_open (System Call)
-    # 파일 오픈 로직 Entry Point
-    # !!! do_sys_openat2으로 변경 예정 !!!
-    ####################################################################
-
-    ####################################################################
-    # Impact T1485
-    - call: "sys_open"
-      syscall: true
-      args:
-        - index: 0  
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 0 
-            operator: "Prefix"
-            values:
-              - "/dev/sd"   # SCSI/SATA Disk
-              - "/dev/vd"   # Virtual Disk
-              - "/dev/nvme" # NVMe Disk
-              - "/dev/dm-"  # Device Mapper
-              - "/mnt/"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1499
-    - call: "sys_open"
-      syscall: true
-      args:
-        - index: 0
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values:
-              - "/dev/zero"
-              - "/dev/urandom"
-              - "/dev/random"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # vfs_write 파일 쓰기 전처리
-    ####################################################################
-
-    ####################################################################
-    # Execution T1204
-    - call: "vfs_write"
-      syscall: false
-      args:
-        - index: 0
-          type: "file" # 파일 객체
-      selectors:
-        - matchBinaries: [{operator: "In", values: ["/usr/bin/curl", "/usr/bin/wget", "/bin/curl", "/bin/wget"]}]
-          matchArgs:
-            - index: 0
-              operator: "Prefix"
-              values: ["/tmp/", "/var/tmp/", "/dev/shm/"]
-    ####################################################################
-
-    ####################################################################
-    # Scheduled Task Job T1053
+    # vfs_write
     - call: "vfs_write"
       syscall: false
       data:
@@ -497,6 +176,22 @@ spec:
           type: "char_buf"
           sizeArgIndex: 2
       selectors:
+        - matchBinaries: [{operator: "In", values: ["/usr/bin/curl", "/usr/bin/wget", "/bin/curl", "/bin/wget"]}]
+          matchArgs:
+            - index: 0
+              operator: "Prefix"
+              values: ["/tmp/", "/var/tmp/", "/dev/shm/"]
+          matchActions:
+            - action: Post
+
+        - matchArgs:
+          - index: 0
+            operator: "Postfix"
+            values:
+              - ".service"
+          matchActions:
+            - action: Post
+
         - matchArgs:
           - index: 0
             operator: "Prefix"
@@ -504,34 +199,15 @@ spec:
               - "/etc/cron"
               - "/var/spool/cron"
               - "/etc/systemd/system/"
+              - "/etc/init.d"
+          matchActions:
+            - action: Post
     ####################################################################
 
-    ####################################################################
-    # Create Or Modify System Process T1543
-    - call: "vfs_write"
-      syscall: false
-      args:
-        - index: 0
-          type: "file"
-        - index: 1
-          type: "char_buf"
-          sizeArgIndex: 2
-      selectors:
-        - matchArgs:
-            - index: 0
-              operator: "Postfix"
-              values: [".service"]
-        - matchArgs:
-            - index: 0
-              operator: "Prefix"
-              values: ["/etc/init.d/"]
-    ####################################################################
+
 
     ####################################################################
     # sys_fchmodat : 파일 실행 권한 이벤트
-    ####################################################################
-
-    ####################################################################
     # Execution T1204
     - call: "sys_fchmodat"
       syscall: true
@@ -545,11 +221,14 @@ spec:
           - index: 1
             operator: "Prefix"
             values: ["/tmp/", "/var/tmp/", "/dev/shm/"]
+          matchActions:
+            - action: Post
     ####################################################################
     
+
+
     ####################################################################
     # sys_file_permission : 주요 계정/권한 설정 파일에 대한 쓰기 접근 탐지
-    ####################################################################
     # Persistence T1136
     - call: "security_file_permission"
       syscall: false
@@ -565,7 +244,10 @@ spec:
               values: ["/etc/passwd"]
             - index: 1
               operator: "Mask"
-              values: ["2"] # MAY_WRITE
+              values: ["2"]
+          matchActions:
+            - action: Post
+
         - matchArgs:
             - index: 0
               operator: "Equal"
@@ -573,6 +255,9 @@ spec:
             - index: 1
               operator: "Mask"
               values: ["2"]
+          matchActions:
+            - action: Post
+
         - matchArgs:
             - index: 0
               operator: "Equal"
@@ -580,15 +265,16 @@ spec:
             - index: 1
               operator: "Mask"
               values: ["2"]
+          matchActions:
+            - action: Post
+    ####################################################################
+
+
 
     ####################################################################
-    # sys_unlinkat : 주요 계정/권한 설정 파일에 대한 쓰기 접근 탐지
-    ####################################################################
-
-    ####################################################################
-    # Scheduled Task Job T1053
-    - call: "sys_unlinkat"
-      syscall: true
+    # do_unlinkat
+    - call: "do_unlinkat"
+      syscall: false
       args:
         - index: 1
           type: "string"
@@ -597,175 +283,40 @@ spec:
           - index: 1
             operator: "Prefix"
             values:
-              - "/etc/cron"
+              - "/etc/"
+              - "/boot/"
+              - "/var/lib/"
               - "/var/spool/cron"
-              - "/etc/systemd/system/"
-    ####################################################################
-
-    ####################################################################
-    # Defense Evasion T1070
-    - call: "sys_unlinkat" # 파일 삭제 시스템 콜 2 (현대 리눅스에서 주로 사용)
-      syscall: true
-      args:
-        - index: 1 # unlinkat은 1번 인자가 파일 경로입니다
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values: ["syslog", "auth.log", ".log", ".bash_history"]
+              - "/var/backups"
+              - "/mnt/"
+              - "/backup"
           matchActions:
             - action: Post
-    ####################################################################
 
-    ####################################################################
-    # Impact T1485
-    - call: "sys_unlinkat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
-        # [조건 A] 중요 시스템 경로 (Prefix)
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-              - "/boot/"
-              - "/etc/"
-              - "/var/lib/"
-              - "/mnt/"
-    
-        # [조건 B] 중요 파일명 및 확장자 (Postfix)
-        # 상대 경로로 삭제되더라도 파일명 패턴을 통해 탐지한다.
         - matchArgs:
           - index: 1
             operator: "Postfix"
             values:
+              - "syslog"
+              - ".log"
+              - "auth.log"
+              - ".bash_history"
               - ".db"
               - ".sql"
               - ".yaml"
               - ".conf"
               - ".bak"
-              - "passwd"
-              - "shadow"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1490
-    - call: "sys_unlinkat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
-        # [조건 A] Etcd 및 백업 경로 (Prefix)
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-              - "/var/lib/etcd"
-              - "/backup"
-              - "/var/backups"
-              - "/mnt/backup"
-          matchActions:
-            - action: Post
-    
-        # [조건 B] 스냅샷 파일 확장자 (Postfix)
-        - matchArgs:
-          - index: 1
-            operator: "Postfix"
-            values:
-              - ".db"
               - ".snap"
-              - ".bak"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # sys_unlink
-    ####################################################################
-
-    ####################################################################
-    # Impact T1485
-    - call: "sys_unlink"
-      syscall: true
-      args:
-        - index: 0
-          type: "string"
-      selectors:
-        # [조건 A] 중요 시스템 경로 (Prefix)
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values:
-              - "/boot/"
-              - "/etc/"
-              - "/var/lib/"
-              - "/mnt/"
-    
-        # [조건 B] 중요 파일명 및 확장자 (Postfix)
-        - matchArgs:
-          - index: 0
-            operator: "Postfix"
-            values:
-              - ".db"
-              - ".sql"
-              - ".yaml"
-              - ".conf"
-              - ".bak"
               - "passwd"
               - "shadow"
           matchActions:
             - action: Post
     ####################################################################
 
-    ####################################################################
-    # Defense Evasion T1070
-    - call: "sys_unlink" # 파일 삭제 시스템 콜 1
-      syscall: true
-      args:
-        - index: 0
-          type: "string" # 삭제할 파일 경로
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Postfix"
-            values: ["syslog", "auth.log", ".log", ".bash_history"]
-          matchActions:
-            - action: Post
-    ####################################################################
+
 
     ####################################################################
-    # Impact T1490
-    - call: "sys_unlink"
-      syscall: true
-      args:
-        - index: 0           # unlink는 인자가 1개이므로 0번이다.
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values:
-              - "/var/lib/etcd"
-              - "/backup"
-              - "/var/backups"
-              - "/mnt/backup"
-          matchActions:
-            - action: Post
-    ####################################################################
-    
-
-    ####################################################################
-    # sys_rmdir : 디렉토리 삭제
-    ####################################################################
-
-    ####################################################################
-    # Impact T1485
+    # sys_rmdir
     - call: "sys_rmdir"
       syscall: true
       args:
@@ -781,37 +332,16 @@ spec:
               - "/var/"
               - "/mnt/"
               - "/usr/"
-          matchActions:
-            - action: Post
-    ####################################################################
-
-    ####################################################################
-    # Impact T1490
-    - call: "sys_rmdir"
-      syscall: true
-      args:
-        - index: 0
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 0
-            operator: "Prefix"
-            values:
-              - "/var/lib/etcd"
               - "/backup"
-              - "/var/backups"
-              - "/mnt/backup"
           matchActions:
             - action: Post
     ####################################################################
 
-    ####################################################################
-    # sys_mount : 디렉토리 마운트
-    ####################################################################
+
 
     ####################################################################
-    # Privilege Escalation T1611
-    - call: "sys_mount"    # 호스트 파일시스템 마운트 시도
+    # sys_mount
+    - call: "sys_mount"
       syscall: true
       selectors:
         - matchActions:
@@ -819,10 +349,9 @@ spec:
     ####################################################################
     
 
+
     ####################################################################
-    # sys_mount : 파일 이름 변경
-    ####################################################################
-    # Scheduled Task Job T1053
+    # sys_renameat2
     - call: "sys_renameat2"
       syscall: true
       args:
@@ -838,21 +367,6 @@ spec:
               - "/etc/cron"
               - "/var/spool/cron"
               - "/etc/systemd/system/"
-
-    ####################################################################
-    # __x64_sys_openat : 파일 오픈
-    ####################################################################
-
-    ####################################################################
-    - call: "__x64_sys_openat"
-      syscall: true
-      args:
-        - index: 1
-          type: "string"
-      selectors:
-        - matchArgs:
-          - index: 1
-            operator: "Prefix"
-            values:
-              - "/var/run/secrets/kubernetes.io/serviceaccount/"
+          matchActions:
+            - action: Post
     ####################################################################
