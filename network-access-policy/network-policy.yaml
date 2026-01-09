@@ -222,6 +222,7 @@ spec:
             - operator: "NotIn"
               values:
                 - "/usr/bin/vmtoolsd"
+                - "/usr/bin/kubelet"
           matchActions:
             - action: Post
     ####################################################################
