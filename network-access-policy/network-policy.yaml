@@ -26,16 +26,16 @@ spec:
     ####################################################################
     # Scheduled Task Job T1053
     # External Remote Service T1133
-    - call: "sk_alloc"
-      syscall: false
-      return: true
-      args:
-        - index: 1
-          type: "int"
-        - index: 4
-          type: "int"
-      returnArg: {index: 0, type: "sock"}
-      returnArgAction: "TrackSock"
+    # - call: "sk_alloc"
+    #   syscall: false
+    #   return: true
+    #   args:
+    #     - index: 1
+    #       type: "int"
+    #     - index: 4
+    #       type: "int"
+    #   returnArg: {index: 0, type: "sock"}
+    #   returnArgAction: "TrackSock"
     ####################################################################
 
     ####################################################################
@@ -50,23 +50,13 @@ spec:
         - index: 0
           type: "sock"
       selectors:
+        - matchBinaries:
+          - operator: "In"
+            values: ["/usr/bin/curl", "/usr/bin/wget", "/usr/local/bin/curl"]
         - matchArgs:
           - index: 0
             operator: "Prefix"
             values: ["index.docker.io", "pkg.dev", "amazonaws.com"]
-    ####################################################################
-
-    ####################################################################
-    # Persistence T1098
-    - call: "tcp_connect"
-      syscall: false
-      args:
-        - index: 0
-          type: "sock"
-      selectors:
-        - matchBinaries:
-          - operator: "In"
-            values: ["/usr/bin/curl", "/usr/bin/wget", "/usr/local/bin/curl"]
     ####################################################################
 
     ####################################################################
@@ -90,9 +80,6 @@ spec:
               - "443"
               - "6443"
               - "10250"
-          matchActions:
-            - action: Post
-        - matchArgs:
           - index: 0
             operator: "DAddr"
             values:
@@ -100,8 +87,20 @@ spec:
               - "172.16.0.0/12"
               - "192.168.0.0/16"
               - "10.96.0.1"  # [중요] kubectl get svc kubernetes IP 입력
-          matchActions:
-            - action: Post
+        - matchPIDs:
+          - operator: "NotIn"
+            followForks: true
+            isRoot: true
+            values:
+              - 1 # systemd
+          matchBinaries:
+            - operator: "NotIn"
+              values:
+                - "/usr/bin/kubelet"
+                - "/usr/bin/vmtoolsd"
+                - "/usr/local/bin/kube-proxy"
+              matchActions:
+                - action: Post
     ####################################################################
 
     ####################################################################
