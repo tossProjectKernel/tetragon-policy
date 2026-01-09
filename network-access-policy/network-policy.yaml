@@ -87,20 +87,14 @@ spec:
               - "172.16.0.0/12"
               - "192.168.0.0/16"
               - "10.96.0.1"  # [중요] kubectl get svc kubernetes IP 입력
-        - matchPIDs:
-          - operator: "NotIn"
-            followForks: true
-            isRoot: true
-            values:
-              - 1 # systemd
           matchBinaries:
             - operator: "NotIn"
               values:
                 - "/usr/bin/kubelet"
                 - "/usr/bin/vmtoolsd"
                 - "/usr/local/bin/kube-proxy"
-              matchActions:
-                - action: Post
+          matchActions:
+            - action: Post
     ####################################################################
 
     ####################################################################
